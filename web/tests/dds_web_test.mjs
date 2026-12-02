@@ -8109,6 +8109,40 @@ function madeiraBoard1PdfItems() {
     ];
 }
 
+/**
+ * Seat-label board items as printed by Soloway-style web hand records:
+ * a "Board N" heading, full seat names, and Unicode suit glyphs at the
+ * seat-label x with the holding just to their right (ten as "10").
+ * Coordinates mirror the real sheet (y decreases down the page).
+ */
+function seatLabelBoardItems(boardNumber, originX, originY, hands) {
+    const suits = ["\u2660", "\u2665", "\u2666", "\u2663"];
+    const seats = [
+        ["north", originX + 109, originY + 5],
+        ["west", originX, originY - 80],
+        ["east", originX + 261, originY - 80],
+        ["south", originX + 109, originY - 160],
+    ];
+    const items = [
+        { x: originX, y: originY, text: "Board " + boardNumber },
+        { x: originX + 257, y: originY + 3, text: "North deals" },
+        { x: originX, y: originY - 225, text: "Segment 1" },
+    ];
+    for (const [seat, x, y] of seats) {
+        items.push({
+            x: x,
+            y: y,
+            text: seat.charAt(0).toUpperCase() + seat.slice(1),
+        });
+        hands[seat].forEach((holding, suitIndex) => {
+            const rowY = y - 15 - suitIndex * 16;
+            items.push({ x: x, y: rowY, text: suits[suitIndex] });
+            items.push({ x: x + 11, y: rowY, text: " " + holding });
+        });
+    }
+    return items;
+}
+
 test("normalizeBridgeHolding maps 10 to T and void to empty", () => {
     const ctx = loadDdsWeb(createMockDocument());
     assert.equal(ctx.normalizeBridgeHolding("J10653"), "JT653");
@@ -8838,4 +8872,194 @@ test("loadAllBoardsFromHandRecordPdf loads Deep Finesse regional PDF", async () 
     assert.equal(boards[0].hands.south.hearts, "KQT2");
     assert.equal(boards[0].hands.south.diamonds, "J");
     assert.equal(boards[0].hands.south.clubs, "J76");
+});
+
+test("parseAllSeatLabelHandRecordBoards extracts Soloway-style boards", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    // Boards 1-2 of the Soloway Knockouts sheet, raw holdings as printed
+    // (ten as "10", West's board-2 spade void as an em dash).
+    const items = [
+        ...seatLabelBoardItems(1, 228, 2837, {
+            north: ["Q", "KQ54", "AKJ643", "108"],
+            west: ["AK52", "7", "Q9852", "A65"],
+            east: ["J863", "J6", "7", "QJ9432"],
+            south: ["10974", "A109832", "10", "K7"],
+        }),
+        ...seatLabelBoardItems(2, 587, 2837, {
+            north: ["A42", "KJ652", "32", "A73"],
+            west: ["\u2014", "Q943", "AK10854", "852"],
+            east: ["KQ7653", "7", "J96", "Q64"],
+            south: ["J1098", "A108", "Q7", "KJ109"],
+        }),
+    ];
+
+    const boards = ctx.parseAllSeatLabelHandRecordBoards(items);
+
+    assert.equal(boards.length, 2);
+    assert.deepEqual(
+        [...boards.map((board) => board.boardNumber)],
+        ["1", "2"]
+    );
+    assert.equal(
+        JSON.stringify(boards[0].hands),
+        JSON.stringify({
+            north: {
+                spades: "Q",
+                hearts: "KQ54",
+                diamonds: "AKJ643",
+                clubs: "T8",
+            },
+            east: {
+                spades: "J863",
+                hearts: "J6",
+                diamonds: "7",
+                clubs: "QJ9432",
+            },
+            south: {
+                spades: "T974",
+                hearts: "AT9832",
+                diamonds: "T",
+                clubs: "K7",
+            },
+            west: {
+                spades: "AK52",
+                hearts: "7",
+                diamonds: "Q9852",
+                clubs: "A65",
+            },
+        })
+    );
+    assert.equal(boards[1].hands.west.spades, "");
+    assert.equal(boards[1].hands.west.diamonds, "AKT854");
+    assert.equal(boards[1].hands.south.clubs, "KJT9");
+});
+
+test("parseAllSeatLabelHandRecordBoards rejects items without Board headings", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    assert.throws(
+        () => ctx.parseAllSeatLabelHandRecordBoards([
+            { x: 0, y: 0, text: "North" },
+            { x: 0, y: -20, text: "\u2660" },
+        ]),
+        /no seat-label board/i
+    );
+});
+
+test("extractPdfTextItemsFromContent maps literal Tj and TJ through ToUnicode", () => {
+    // Quartz-printed sheets draw suit/star glyphs as literal one-byte codes
+    // (!) in fonts whose ToUnicode maps them to the real Unicode points.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    const byFont = {
+        TT8: {
+            map: { 0x21: 0x2660, 0x22: 0x2665, 0x23: 0x2666, 0x24: 0x2663 },
+            codeByteWidth: 1,
+        },
+        TT6: { map: { 0x21: 0x2605 }, codeByteWidth: 1 },
+    };
+    const content = Buffer.from(
+        "BT\n/TT8 12 Tf\n(!) Tj\n(\") Tj\n[(!) 0 (#)] TJ\n"
+            + "/TT6 12 Tf\n(!) Tj\nET\n",
+        "latin1"
+    );
+    const items = ctx.extractPdfTextItemsFromContent(
+        new Uint8Array(content),
+        byFont
+    );
+    assert.equal(
+        Array.from(items, (item) => item.text).join(""),
+        "\u2660\u2665\u2660\u2666\u2605"
+    );
+});
+
+test("extractPdfTextItemsFromContent does not borrow another font's ToUnicode for literals", () => {
+    // BridgeComposer pages carry a single subset font with a ToUnicode map
+    // while the ordinary text fonts have none; literals in those fonts must
+    // not be remapped through the subset font's map.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    const byFont = {
+        TT8: { map: { 0x21: 0x2660 }, codeByteWidth: 1 },
+    };
+    const content = Buffer.from(
+        "BT\n/F1 12 Tf\n(!) Tj\n/TT8 12 Tf\n(!) Tj\nET\n",
+        "latin1"
+    );
+    const items = ctx.extractPdfTextItemsFromContent(
+        new Uint8Array(content),
+        byFont
+    );
+    assert.equal(
+        Array.from(items, (item) => item.text).join(""),
+        "!\u2660"
+    );
+});
+
+test("extractPdfTextItemsFromContent keeps literals when font has no ToUnicode", () => {
+    // BridgeComposer-style literal bytes (WinAnsi suit glyphs) must pass
+    // through untouched when the active font carries no ToUnicode map.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    const content = Buffer.from("BT\n(\u00aa) Tj\nET\n", "latin1");
+    const items = ctx.extractPdfTextItemsFromContent(
+        new Uint8Array(content),
+        { map: Object.create(null), codeByteWidth: 2 }
+    );
+    assert.equal(Array.from(items, (item) => item.text).join(""), "\u00aa");
+});
+
+test("loadAllBoardsFromHandRecordPdf loads Soloway Knockouts seat-label PDF", async () => {
+    // macOS-printed ACBL Live sheet: "Board N" headings over full seat
+    // names ("North", ...) with Unicode suit glyphs; 30 boards, one page.
+    const pdfPath = findHandRecordPdfPath("soloway_knockouts_results.pdf");
+    if (!pdfPath) {
+        return;
+    }
+    const { inflateSync } = await import("node:zlib");
+    const document = createMockDocument();
+    document.__ddsInflateZlib = (bytes) =>
+        new Uint8Array(inflateSync(Buffer.from(bytes)));
+    const ctx = loadDdsWeb(document);
+    const bytes = new Uint8Array(readFileSync(pdfPath));
+    const boards = await ctx.loadAllBoardsFromHandRecordPdf(bytes);
+
+    assert.equal(boards.length, 30);
+    assert.deepEqual(
+        [...boards.map((board) => board.boardNumber)],
+        Array.from({ length: 30 }, (_, i) => String(i + 1))
+    );
+    assert.equal(
+        JSON.stringify(boards[0].hands),
+        JSON.stringify({
+            north: {
+                spades: "Q",
+                hearts: "KQ54",
+                diamonds: "AKJ643",
+                clubs: "T8",
+            },
+            east: {
+                spades: "J863",
+                hearts: "J6",
+                diamonds: "7",
+                clubs: "QJ9432",
+            },
+            south: {
+                spades: "T974",
+                hearts: "AT9832",
+                diamonds: "T",
+                clubs: "K7",
+            },
+            west: {
+                spades: "AK52",
+                hearts: "7",
+                diamonds: "Q9852",
+                clubs: "A65",
+            },
+        })
+    );
+    // Board 2 West is void in spades; board 30 closes the sheet.
+    assert.equal(boards[1].hands.west.spades, "");
+    assert.equal(boards[1].hands.west.diamonds, "AKT854");
+    assert.equal(boards[29].hands.north.spades, "K83");
+    assert.equal(boards[29].hands.south.diamonds, "JT9762");
 });

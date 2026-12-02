@@ -4,13 +4,15 @@
 //   license that can be found in the LICENSE file or at
 //   https://opensource.org/licenses/MIT
 
-// Hand-record PDF parsers for DDS Web (BridgeComposer / Deep Finesse / compass).
+// Hand-record PDF parsers for DDS Web (BridgeComposer / Deep Finesse /
+// compass / seat-label printouts such as Soloway hand records).
 // Loaded after dds_web_deal_import.js; exports extract/parse helpers on globalThis.
 
 /* eslint-env es6 */
 /* exported normalizeBridgeHolding parseBridgeComposerBoard
             parseAllBridgeComposerBoards parseAllDeepFinesseBoards
-            parseAllCompassHandRecordBoards pdfLatin1
+            parseAllCompassHandRecordBoards parseAllSeatLabelHandRecordBoards
+            pdfLatin1
             extractPdfTextItems loadAllBoardsFromHandRecordPdf handsToDottedDeal */
 
 "use strict";
@@ -21,11 +23,16 @@
 
     // BridgeComposer / ACBL hand-record PDFs encode suit symbols as WinAnsi bytes
     // (ª©¨§) and void as U+0097. Holdings write the ten as "10".
+    // Unicode suit points are accepted too (seat-label printouts use them).
     const BRIDGE_SUIT_BY_CHAR = {
         "\u00aa": "spades",
         "\u00a9": "hearts",
         "\u00a8": "diamonds",
-        "\u00a7": "clubs"
+        "\u00a7": "clubs",
+        "\u2660": "spades",
+        "\u2665": "hearts",
+        "\u2666": "diamonds",
+        "\u2663": "clubs"
     };
     const BRIDGE_VOID_CHAR = "\u0097";
 
@@ -580,6 +587,185 @@
         return boards;
     }
 
+    /**
+     * Seat-label printouts (Soloway / ACBL Live sheets printed to PDF, e.g.
+     * via macOS Quartz) head each diagram with "Board N", label seats with
+     * full names ("North", "East", "South", "West" — the dealer may carry a
+     * star), and draw each suit as a Unicode glyph at the seat label's x
+     * with the holding just to its right. The ten prints as "10" and a void
+     * as an em dash (which MacRoman-encoded fonts surface as "Ñ").
+     */
+    const SEAT_LABEL_BY_TEXT = {
+        North: "north",
+        East: "east",
+        South: "south",
+        West: "west"
+    };
+    // Fonts without a usable ToUnicode leave suit glyphs as one-byte codes.
+    const SEAT_LABEL_SUIT_BY_CHAR = Object.assign(
+        {},
+        BRIDGE_SUIT_BY_CHAR,
+        {
+            "!": "spades",
+            "\"": "hearts",
+            "#": "diamonds",
+            $: "clubs"
+        }
+    );
+
+    function seatLabelDirection(text) {
+        const cleaned = String(text).trim().replace(/\s*\u2605$/, "");
+        return SEAT_LABEL_BY_TEXT[cleaned] || null;
+    }
+
+    function seatLabelHoldingBesideSuit(items, suitItem) {
+        const parts = [];
+        for (const item of items) {
+            if (item === suitItem) {
+                continue;
+            }
+            if (Math.abs(item.y - suitItem.y) > 3) {
+                continue;
+            }
+            // Holdings start ~10pt right of the suit glyph; the next board's
+            // West holding starts ~90pt right of an East suit, so keep the
+            // window well under that to avoid cross-board contamination.
+            if (item.x <= suitItem.x || item.x >= suitItem.x + 70) {
+                continue;
+            }
+            const text = String(item.text).trim();
+            if (SEAT_LABEL_SUIT_BY_CHAR[text] || text === "\u2605") {
+                continue;
+            }
+            parts.push(item);
+        }
+        parts.sort(function (a, b) {
+            return a.x - b.x;
+        });
+        const raw = parts.map(function (item) {
+            return item.text;
+        }).join("").replace(/\s+/g, "");
+        if (
+            raw === ""
+            || raw === "-"
+            || raw === "\u2014"
+            || raw === "\u2013"
+            || raw === "\u00d1"
+            || raw === BRIDGE_VOID_CHAR
+        ) {
+            return "";
+        }
+        return normalizeBridgeHolding(raw);
+    }
+
+    function parseSeatLabelHandsNearHeading(items, heading, boardLabel) {
+        const labels = {};
+        for (const item of items) {
+            const seat = seatLabelDirection(item.text);
+            if (!seat || labels[seat]) {
+                continue;
+            }
+            const dx = item.x - heading.x;
+            const dy = heading.y - item.y;
+            if (dx >= -5 && dx <= 280 && dy >= -10 && dy <= 170) {
+                labels[seat] = item;
+            }
+        }
+
+        const hands = {};
+        for (const direction of DIRECTIONS) {
+            const label = labels[direction];
+            if (!label) {
+                throw new Error(
+                    "board " + boardLabel + ": no " + direction + " seat label"
+                );
+            }
+            const holdings = emptySuitHoldings();
+            let rows = 0;
+            for (const item of items) {
+                const suit = SEAT_LABEL_SUIT_BY_CHAR[String(item.text).trim()];
+                if (!suit) {
+                    continue;
+                }
+                if (
+                    Math.abs(item.x - label.x) > 6
+                    || item.y >= label.y
+                    || item.y <= label.y - 90
+                ) {
+                    continue;
+                }
+                holdings[suit] = seatLabelHoldingBesideSuit(items, item);
+                rows++;
+            }
+            if (rows !== 4) {
+                throw new Error(
+                    "board " + boardLabel + ": " + direction
+                    + " has " + rows + " suit rows (expected 4)"
+                );
+            }
+            let pips = "";
+            for (const suit of SUITS) {
+                pips += holdings[suit];
+            }
+            if (pips.length !== 13) {
+                throw new Error(
+                    "board " + boardLabel + ": " + direction
+                    + " has " + pips.length + " cards after parse (expected 13)"
+                );
+            }
+            hands[direction] = holdings;
+        }
+        return hands;
+    }
+
+    /**
+     * Parse every seat-label board diagram into an ordered list.
+     * @returns {{boardNumber: string, hands: object}[]}
+     */
+    function parseAllSeatLabelHandRecordBoards(items) {
+        const headings = [];
+        for (const item of items) {
+            const match = /^Board\s+(\d+)$/.exec(String(item.text).trim());
+            if (match) {
+                headings.push({
+                    number: match[1],
+                    x: item.x,
+                    y: item.y
+                });
+            }
+        }
+        if (headings.length === 0) {
+            throw new Error("no seat-label board diagrams found in PDF text");
+        }
+
+        const boards = [];
+        const seen = {};
+        for (const heading of headings) {
+            if (seen[heading.number]) {
+                continue;
+            }
+            let hands;
+            try {
+                hands = parseSeatLabelHandsNearHeading(
+                    items, heading, heading.number
+                );
+            } catch (_err) {
+                continue;
+            }
+            seen[heading.number] = true;
+            boards.push({ boardNumber: heading.number, hands: hands });
+        }
+
+        if (boards.length === 0) {
+            throw new Error("no numbered boards found in hand-record PDF");
+        }
+
+        boards.sort(function (a, b) {
+            return Number(a.boardNumber) - Number(b.boardNumber);
+        });
+        return boards;
+    }
+
     function parseAllHandRecordBoards(items) {
         if (dealerMarkers(items).length > 0) {
             try {
@@ -588,11 +774,15 @@
                 try {
                     return parseAllDeepFinesseBoards(items);
                 } catch (_err2) {
-                    // Fall through to compass layouts (Madeira / MiBO).
+                    // Fall through to compass / seat-label layouts.
                 }
             }
         }
-        return parseAllCompassHandRecordBoards(items);
+        try {
+            return parseAllCompassHandRecordBoards(items);
+        } catch (_err) {
+            return parseAllSeatLabelHandRecordBoards(items);
+        }
     }
 
     function handsToDottedDeal(hands) {
@@ -1147,6 +1337,34 @@
         return text;
     }
 
+    /**
+     * Decode a literal string body as character codes in the active font.
+     * When that font carries a ToUnicode map (e.g. Quartz suit/star glyphs
+     * drawn as "!"), map the codes through it; otherwise keep the historical
+     * Latin-1 bytes (BridgeComposer WinAnsi suit glyphs have no such map).
+     */
+    function pdfTextFromLiteralBytes(bytes, toUnicode) {
+        const decoded = pdfDecodeLiteral(bytes);
+        const map = toUnicode && toUnicode.map ? toUnicode.map : null;
+        if (!map || Object.keys(map).length === 0) {
+            return decoded;
+        }
+        const codes = [];
+        if (toUnicode.codeByteWidth === 1) {
+            for (let i = 0; i < decoded.length; i++) {
+                codes.push(decoded.charCodeAt(i) & 0xff);
+            }
+        } else {
+            for (let i = 0; i + 1 < decoded.length; i += 2) {
+                codes.push(
+                    ((decoded.charCodeAt(i) & 0xff) << 8)
+                    | (decoded.charCodeAt(i + 1) & 0xff)
+                );
+            }
+        }
+        return pdfMapCodesToText(codes, toUnicode);
+    }
+
     function pdfActiveToUnicode(byFont, fontName) {
         if (!byFont) {
             return { map: Object.create(null), codeByteWidth: 2 };
@@ -1160,6 +1378,30 @@
         }
         const names = Object.keys(byFont);
         if (names.length === 1) {
+            return byFont[names[0]];
+        }
+        return { map: Object.create(null), codeByteWidth: 2 };
+    }
+
+    /**
+     * ToUnicode map to apply to literal strings: only the active font's own
+     * map (or the legacy single-map shape, or the sole map when no font is
+     * active). Unlike pdfActiveToUnicode, never borrow another font's map —
+     * BridgeComposer pages carry one subset font with a ToUnicode while the
+     * text fonts have none, and borrowing its map garbles ordinary text.
+     */
+    function pdfLiteralToUnicode(byFont, fontName) {
+        if (!byFont) {
+            return { map: Object.create(null), codeByteWidth: 2 };
+        }
+        if (byFont.map) {
+            return byFont;
+        }
+        if (fontName && byFont[fontName]) {
+            return byFont[fontName];
+        }
+        const names = Object.keys(byFont);
+        if (!fontName && names.length === 1) {
             return byFont[names[0]];
         }
         return { map: Object.create(null), codeByteWidth: 2 };
@@ -1244,7 +1486,14 @@
                 const litBytes = Uint8Array.from(lit, function (ch) {
                     return ch.charCodeAt(0) & 0xff;
                 });
-                items.push({ x: x, y: y, text: pdfDecodeLiteral(litBytes) });
+                items.push({
+                    x: x,
+                    y: y,
+                    text: pdfTextFromLiteralBytes(
+                        litBytes,
+                        pdfLiteralToUnicode(toUnicodeByFont, activeFont)
+                    )
+                });
                 continue;
             }
             if (token.endsWith("TJ")) {
@@ -1268,7 +1517,10 @@
                     const litBytes = Uint8Array.from(body, function (ch) {
                         return ch.charCodeAt(0) & 0xff;
                     });
-                    text += pdfDecodeLiteral(litBytes);
+                    text += pdfTextFromLiteralBytes(
+                        litBytes,
+                        pdfLiteralToUnicode(toUnicodeByFont, activeFont)
+                    );
                 }
                 items.push({ x: x, y: y, text: text });
             }
@@ -1358,7 +1610,7 @@
                     ? String(error.message)
                     : "";
                 if (
-                    /no (compass|BridgeComposer|Deep Finesse|numbered) board/i
+                    /no (compass|BridgeComposer|Deep Finesse|seat-label|numbered) board/i
                         .test(message)
                 ) {
                     throw new Error(
@@ -1375,6 +1627,7 @@
     global.parseAllBridgeComposerBoards = parseAllBridgeComposerBoards;
     global.parseAllDeepFinesseBoards = parseAllDeepFinesseBoards;
     global.parseAllCompassHandRecordBoards = parseAllCompassHandRecordBoards;
+    global.parseAllSeatLabelHandRecordBoards = parseAllSeatLabelHandRecordBoards;
     global.parsePdfToUnicodeCMap = parsePdfToUnicodeCMap;
     global.pdfHexToCodePoints = pdfHexToCodePoints;
     global.pdfLatin1 = pdfLatin1;

@@ -6,7 +6,7 @@
 
 // Layers (load before this UI file):
 //   web/dds_web_deal_import.js — file-format parsers
-//   web/dds_web_pdf_import.js — BridgeComposer / ACBL hand-record PDFs
+//   web/dds_web_pdf_import.js — hand-record PDFs (BridgeComposer, compass, seat-label)
 //   web/dds_web_core.js — Card / holdings / handsToPbn
 //   web/dds_web_solve.js — WASM queue / DD table / play solves
 //   web/dds_web_play.js — card-by-card play state / trick UI
