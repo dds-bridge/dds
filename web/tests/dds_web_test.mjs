@@ -8889,6 +8889,13 @@ test("loadAllBoardsFromHandRecordPdf loads Deep Finesse regional PDF", async () 
     assert.equal(boards[0].hands.south.clubs, "J76");
 });
 
+test("normalizeBridgeHolding maps every void representation to empty", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    for (const voidText of ["-", "\u0097", "\u2013", "\u2014", "\u00d1"]) {
+        assert.equal(ctx.normalizeBridgeHolding(voidText), "");
+    }
+});
+
 test("parseAllSeatLabelHandRecordBoards extracts Soloway-style boards", () => {
     const ctx = loadDdsWeb(createMockDocument());
     // Boards 1-2 of the Soloway Knockouts sheet, raw holdings as printed

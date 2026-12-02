@@ -39,7 +39,20 @@
         "\u2666": "diamonds",
         "\u2667": "clubs"
     };
-    const BRIDGE_VOID_CHAR = "\u0097";
+    // Representations of a void holding, following the BRIDGE_SUIT_BY_CHAR
+    // pattern: hyphen, the BridgeComposer void byte, en/em dashes, and the
+    // "Ñ" that MacRoman-encoded fonts surface for an em dash.
+    const BRIDGE_VOID_BY_CHAR = {
+        "-": true,
+        "\u0097": true,
+        "\u2013": true,
+        "\u2014": true,
+        "\u00d1": true
+    };
+
+    function isBridgeVoidText(text) {
+        return BRIDGE_VOID_BY_CHAR[text] === true;
+    }
 
     // Typical BridgeComposer NABC sheet: 1200×1260 cells.
     const CELL_W = 1200;
@@ -50,16 +63,14 @@
     const DF_CELL_H = 140;
 
     function normalizeBridgeHolding(raw) {
-        if (!raw || raw === BRIDGE_VOID_CHAR || raw === "-" || raw === "—") {
+        if (!raw || isBridgeVoidText(raw)) {
             return "";
         }
         return String(raw).replace(/10/g, "T");
     }
 
     function isBridgeCardHoldingText(text) {
-        return text === BRIDGE_VOID_CHAR
-            || text === "-"
-            || text === "—"
+        return isBridgeVoidText(text)
             || /^[AKQJT9876543210]+$/.test(text);
     }
 
@@ -664,14 +675,7 @@
         const raw = parts.map(function (item) {
             return item.text;
         }).join("").replace(/\s+/g, "");
-        if (
-            raw === ""
-            || raw === "-"
-            || raw === "\u2014"
-            || raw === "\u2013"
-            || raw === "\u00d1"
-            || raw === BRIDGE_VOID_CHAR
-        ) {
+        if (!raw || isBridgeVoidText(raw)) {
             return "";
         }
         return normalizeBridgeHolding(raw);
