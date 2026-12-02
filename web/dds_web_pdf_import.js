@@ -618,19 +618,31 @@
         return SEAT_LABEL_BY_TEXT[cleaned] || null;
     }
 
-    function seatLabelHoldingBesideSuit(items, suitItem) {
+    // Seat offsets from the "Board N" heading at the reference (Soloway)
+    // print scale; dy is heading.y - label.y (y decreases down the page).
+    const SEAT_LABEL_REF_OFFSET = {
+        north: { dx: 109, dy: -5 },
+        west: { dx: 0, dy: 80 },
+        east: { dx: 261, dy: 80 },
+        south: { dx: 109, dy: 160 }
+    };
+    const SEAT_LABEL_REF_WEST_EAST_DX = 261;
+    const SEAT_LABEL_REF_NORTH_SOUTH_DY = 165;
+
+    function seatLabelHoldingBesideSuit(items, suitItem, scale) {
         const parts = [];
         for (const item of items) {
             if (item === suitItem) {
                 continue;
             }
-            if (Math.abs(item.y - suitItem.y) > 3) {
+            if (Math.abs(item.y - suitItem.y) > 3 * scale) {
                 continue;
             }
-            // Holdings start ~10pt right of the suit glyph; the next board's
-            // West holding starts ~90pt right of an East suit, so keep the
-            // window well under that to avoid cross-board contamination.
-            if (item.x <= suitItem.x || item.x >= suitItem.x + 70) {
+            // Holdings start ~10pt (at reference scale) right of the suit
+            // glyph; the next board's West holding starts ~90pt right of an
+            // East suit, so keep the window well under that to avoid
+            // cross-board contamination.
+            if (item.x <= suitItem.x || item.x >= suitItem.x + 70 * scale) {
                 continue;
             }
             const text = String(item.text).trim();
@@ -659,27 +671,58 @@
     }
 
     function parseSeatLabelHandsNearHeading(items, heading, boardLabel) {
-        const labels = {};
+        // Find the nearest candidate label per seat in a generous window,
+        // then derive the print scale from seat spacing (West-East, else
+        // North-South) so every window below can be scale-normalized: the
+        // same layout printed at 2x has doubled offsets throughout.
+        const candidates = {};
         for (const item of items) {
             const seat = seatLabelDirection(item.text);
-            if (!seat || labels[seat]) {
+            if (!seat) {
                 continue;
             }
             const dx = item.x - heading.x;
             const dy = heading.y - item.y;
-            if (dx >= -5 && dx <= 280 && dy >= -10 && dy <= 170) {
-                labels[seat] = item;
+            if (dx < -25 || dx > 750 || dy < -25 || dy > 450) {
+                continue;
             }
+            const dist = dx * dx + dy * dy;
+            if (!candidates[seat] || dist < candidates[seat].dist) {
+                candidates[seat] = { item: item, dx: dx, dy: dy, dist: dist };
+            }
+        }
+
+        let scale = 1;
+        if (candidates.west && candidates.east) {
+            scale = (candidates.east.item.x - candidates.west.item.x)
+                / SEAT_LABEL_REF_WEST_EAST_DX;
+        } else if (candidates.north && candidates.south) {
+            scale = (candidates.north.item.y - candidates.south.item.y)
+                / SEAT_LABEL_REF_NORTH_SOUTH_DY;
+        }
+        if (!(scale > 0)) {
+            scale = 1;
+        }
+
+        const labels = {};
+        for (const direction of DIRECTIONS) {
+            const candidate = candidates[direction];
+            const ref = SEAT_LABEL_REF_OFFSET[direction];
+            if (
+                !candidate
+                || Math.abs(candidate.dx - ref.dx * scale) > 70 * scale
+                || Math.abs(candidate.dy - ref.dy * scale) > 70 * scale
+            ) {
+                throw new Error(
+                    "board " + boardLabel + ": no " + direction + " seat label"
+                );
+            }
+            labels[direction] = candidate.item;
         }
 
         const hands = {};
         for (const direction of DIRECTIONS) {
             const label = labels[direction];
-            if (!label) {
-                throw new Error(
-                    "board " + boardLabel + ": no " + direction + " seat label"
-                );
-            }
             const holdings = emptySuitHoldings();
             let rows = 0;
             for (const item of items) {
@@ -688,13 +731,13 @@
                     continue;
                 }
                 if (
-                    Math.abs(item.x - label.x) > 6
+                    Math.abs(item.x - label.x) > Math.max(3, 6 * scale)
                     || item.y >= label.y
-                    || item.y <= label.y - 90
+                    || item.y <= label.y - 90 * scale
                 ) {
                     continue;
                 }
-                holdings[suit] = seatLabelHoldingBesideSuit(items, item);
+                holdings[suit] = seatLabelHoldingBesideSuit(items, item, scale);
                 rows++;
             }
             if (rows !== 4) {
@@ -1097,16 +1140,21 @@
     }
 
     function pdfLatin1(bytes) {
-        if (typeof TextDecoder === "function") {
-            try {
-                return new TextDecoder("latin1").decode(bytes);
-            } catch (_err) {
-                // Fall through when the label is unavailable.
-            }
+        // Byte-preserving Latin-1 (byte N -> code point N). Do not use
+        // TextDecoder("latin1"): browsers implement that label as
+        // Windows-1252, remapping 0x80-0x9F (0x80 -> U+20AC), which corrupts
+        // raw PDF font codes before ToUnicode mapping / `& 0xff` can see them.
+        const view = bytes instanceof Uint8Array
+            ? bytes
+            : Uint8Array.from(bytes);
+        let out = "";
+        const CHUNK = 0x8000;
+        for (let i = 0; i < view.length; i += CHUNK) {
+            out += String.fromCharCode.apply(
+                null, view.subarray(i, i + CHUNK)
+            );
         }
-        return Array.from(bytes, function (b) {
-            return String.fromCharCode(b);
-        }).join("");
+        return out;
     }
 
     function pdfFontResourceObjectNums(pdfText) {

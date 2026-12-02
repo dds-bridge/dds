@@ -8115,18 +8115,18 @@ function madeiraBoard1PdfItems() {
  * seat-label x with the holding just to their right (ten as "10").
  * Coordinates mirror the real sheet (y decreases down the page).
  */
-function seatLabelBoardItems(boardNumber, originX, originY, hands) {
+function seatLabelBoardItems(boardNumber, originX, originY, hands, scale = 1) {
     const suits = ["\u2660", "\u2665", "\u2666", "\u2663"];
     const seats = [
-        ["north", originX + 109, originY + 5],
-        ["west", originX, originY - 80],
-        ["east", originX + 261, originY - 80],
-        ["south", originX + 109, originY - 160],
+        ["north", originX + 109 * scale, originY + 5 * scale],
+        ["west", originX, originY - 80 * scale],
+        ["east", originX + 261 * scale, originY - 80 * scale],
+        ["south", originX + 109 * scale, originY - 160 * scale],
     ];
     const items = [
         { x: originX, y: originY, text: "Board " + boardNumber },
-        { x: originX + 257, y: originY + 3, text: "North deals" },
-        { x: originX, y: originY - 225, text: "Segment 1" },
+        { x: originX + 257 * scale, y: originY + 3 * scale, text: "North deals" },
+        { x: originX, y: originY - 225 * scale, text: "Segment 1" },
     ];
     for (const [seat, x, y] of seats) {
         items.push({
@@ -8135,9 +8135,9 @@ function seatLabelBoardItems(boardNumber, originX, originY, hands) {
             text: seat.charAt(0).toUpperCase() + seat.slice(1),
         });
         hands[seat].forEach((holding, suitIndex) => {
-            const rowY = y - 15 - suitIndex * 16;
+            const rowY = y - 15 * scale - suitIndex * 16 * scale;
             items.push({ x: x, y: rowY, text: suits[suitIndex] });
-            items.push({ x: x + 11, y: rowY, text: " " + holding });
+            items.push({ x: x + 11 * scale, y: rowY, text: " " + holding });
         });
     }
     return items;
@@ -8740,7 +8740,7 @@ test("pdfHexToCodePoints respects one-byte and two-byte widths", () => {
     );
 });
 
-test("pdfLatin1 decodes high bytes via TextDecoder latin1", () => {
+test("pdfLatin1 decodes high bytes as Latin-1 code points", () => {
     const document = createMockDocument();
     const ctx = loadDdsWeb(document);
     const bytes = new Uint8Array([0x41, 0xc3, 0xa9, 0xff]);
@@ -8934,6 +8934,26 @@ test("parseAllSeatLabelHandRecordBoards extracts Soloway-style boards", () => {
     assert.equal(boards[1].hands.south.clubs, "KJT9");
 });
 
+test("parseAllSeatLabelHandRecordBoards extracts boards at twice the print scale", () => {
+    // Same layout printed at 2x: seat spacing, suit rows, and holding
+    // offsets all double, so fixed coordinate bounds would drop the board.
+    const ctx = loadDdsWeb(createMockDocument());
+    const items = seatLabelBoardItems(1, 456, 5674, {
+        north: ["Q", "KQ54", "AKJ643", "108"],
+        west: ["AK52", "7", "Q9852", "A65"],
+        east: ["J863", "J6", "7", "QJ9432"],
+        south: ["10974", "A109832", "10", "K7"],
+    }, 2);
+
+    const boards = ctx.parseAllSeatLabelHandRecordBoards(items);
+
+    assert.equal(boards.length, 1);
+    assert.equal(boards[0].hands.north.diamonds, "AKJ643");
+    assert.equal(boards[0].hands.east.clubs, "QJ9432");
+    assert.equal(boards[0].hands.south.spades, "T974");
+    assert.equal(boards[0].hands.west.spades, "AK52");
+});
+
 test("parseAllSeatLabelHandRecordBoards rejects items without Board headings", () => {
     const ctx = loadDdsWeb(createMockDocument());
     assert.throws(
@@ -8992,6 +9012,37 @@ test("extractPdfTextItemsFromContent does not borrow another font's ToUnicode fo
     assert.equal(
         Array.from(items, (item) => item.text).join(""),
         "!\u2660"
+    );
+});
+
+test("pdfLatin1 preserves high bytes even when TextDecoder is available", () => {
+    // Browsers expose TextDecoder("latin1") as Windows-1252, which remaps
+    // 0x80-0x9F (e.g. 0x80 -> U+20AC). PDF font codes are raw bytes, so
+    // pdfLatin1 must stay byte-preserving or later `& 0xff` truncates them.
+    const ctx = loadDdsWeb(createMockDocument(), { TextDecoder });
+    assert.equal(
+        ctx.pdfLatin1(new Uint8Array([0x41, 0x80, 0x97, 0xff])),
+        "A\u0080\u0097\u00ff"
+    );
+});
+
+test("extractPdfTextItemsFromContent maps high-byte literal codes with TextDecoder present", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document, { TextDecoder });
+    const byFont = {
+        TT8: { map: { 0x80: 0x2660 }, codeByteWidth: 1 },
+    };
+    const content = Buffer.from(
+        "BT\n/TT8 12 Tf\n(\u0080) Tj\n[(\u0080)] TJ\nET\n",
+        "latin1"
+    );
+    const items = ctx.extractPdfTextItemsFromContent(
+        new Uint8Array(content),
+        byFont
+    );
+    assert.equal(
+        Array.from(items, (item) => item.text).join(""),
+        "\u2660\u2660"
     );
 });
 
