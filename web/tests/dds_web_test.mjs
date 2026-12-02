@@ -8949,6 +8949,32 @@ test("parseAllSeatLabelHandRecordBoards extracts Soloway-style boards", () => {
     assert.equal(boards[1].hands.south.clubs, "KJT9");
 });
 
+test("parseAllSeatLabelHandRecordBoards accepts white suit glyphs", () => {
+    // U+2660-U+2667 are all suit symbols; a printout using the white
+    // variants (♤♡♢♧) instead of the black ones must parse the same.
+    const ctx = loadDdsWeb(createMockDocument());
+    const whiteByBlack = {
+        "\u2660": "\u2664",
+        "\u2665": "\u2661",
+        "\u2666": "\u2662",
+        "\u2663": "\u2667",
+    };
+    const items = seatLabelBoardItems(1, 228, 2837, {
+        north: ["Q", "KQ54", "AKJ643", "108"],
+        west: ["AK52", "7", "Q9852", "A65"],
+        east: ["J863", "J6", "7", "QJ9432"],
+        south: ["10974", "A109832", "10", "K7"],
+    }).map((item) => ({ ...item, text: whiteByBlack[item.text] || item.text }));
+
+    const boards = ctx.parseAllSeatLabelHandRecordBoards(items);
+
+    assert.equal(boards.length, 1);
+    assert.equal(boards[0].hands.north.spades, "Q");
+    assert.equal(boards[0].hands.north.hearts, "KQ54");
+    assert.equal(boards[0].hands.south.diamonds, "T");
+    assert.equal(boards[0].hands.east.clubs, "QJ9432");
+});
+
 test("parseAllSeatLabelHandRecordBoards extracts boards at twice the print scale", () => {
     // Same layout printed at 2x: seat spacing, suit rows, and holding
     // offsets all double, so fixed coordinate bounds would drop the board.

@@ -23,16 +23,21 @@
 
     // BridgeComposer / ACBL hand-record PDFs encode suit symbols as WinAnsi bytes
     // (ª©¨§) and void as U+0097. Holdings write the ten as "10".
-    // Unicode suit points are accepted too (seat-label printouts use them).
+    // Unicode suit points are accepted too (seat-label printouts use them);
+    // U+2660-U+2667 are all suit symbols, black and white variants alike.
     const BRIDGE_SUIT_BY_CHAR = {
         "\u00aa": "spades",
         "\u00a9": "hearts",
         "\u00a8": "diamonds",
         "\u00a7": "clubs",
         "\u2660": "spades",
+        "\u2661": "hearts",
+        "\u2662": "diamonds",
+        "\u2663": "clubs",
+        "\u2664": "spades",
         "\u2665": "hearts",
         "\u2666": "diamonds",
-        "\u2663": "clubs"
+        "\u2667": "clubs"
     };
     const BRIDGE_VOID_CHAR = "\u0097";
 
