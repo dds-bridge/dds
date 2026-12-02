@@ -611,7 +611,7 @@
             "!": "spades",
             "\"": "hearts",
             "#": "diamonds",
-            $: "clubs"
+            "$": "clubs"
         }
     );
 
@@ -1484,12 +1484,27 @@
             + "|(\\((?:\\\\.|[^\\\\)])*\\)\\s*Tj)"
             + "|(<[0-9A-Fa-f\\s]+>\\s*Tj)"
             + "|(\\[(?:[^\\]]*)\\]\\s*TJ)"
+            // Comments, names, and bare string operands are tokenized (and
+            // ignored) so a q/Q inside them is not read as an operator.
+            + "|(%[^\\r\\n]*)"
+            + "|(/[A-Za-z][\\w+\\-]*)"
+            + "|(\\((?:\\\\.|[^\\\\)])*\\))"
+            + "|(<[0-9A-Fa-f\\s]+>)"
             + "|(\\b[qQ]\\b)",
             "g"
         );
         let match;
         while ((match = tokenRe.exec(content)) !== null) {
             const token = match[0];
+            if (
+                token.charAt(0) === "%"
+                || /^\/[A-Za-z][\w+\-]*$/.test(token)
+                || (token.charAt(0) === "(" && !token.endsWith("Tj"))
+                || (token.charAt(0) === "<" && !token.endsWith("Tj"))
+                || (token.charAt(0) === "[" && !token.endsWith("TJ"))
+            ) {
+                continue;
+            }
             if (token === "q" || token === "Q") {
                 if (token === "q") {
                     graphicsStateStack.push({

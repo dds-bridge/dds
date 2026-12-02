@@ -9062,6 +9062,30 @@ test("extractPdfTextItemsFromContent restores the active font on Q for Tj and TJ
     );
 });
 
+test("extractPdfTextItemsFromContent treats q/Q only as operators outside comments, names, and strings", () => {
+    // A Q inside a % comment, a /Q resource name, or a standalone string
+    // operand is not the graphics-state restore operator and must not pop
+    // the saved font; only the final bare Q does.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    const byFont = {
+        TT8: { map: { 0x42: 0x2660 }, codeByteWidth: 1 },
+    };
+    const content = Buffer.from(
+        "BT\n/F1 12 Tf\nq\n/TT8 12 Tf\n(B) Tj\n% Q comment\n"
+            + "/Q gs\n(Q)\n(B) Tj\nQ\n(B) Tj\nET\n",
+        "latin1"
+    );
+    const items = ctx.extractPdfTextItemsFromContent(
+        new Uint8Array(content),
+        byFont
+    );
+    assert.equal(
+        Array.from(items, (item) => item.text).join(""),
+        "\u2660\u2660B"
+    );
+});
+
 test("extractPdfTextItemsFromContent does not borrow another font's ToUnicode for literals", () => {
     // BridgeComposer pages carry a single subset font with a ToUnicode map
     // while the ordinary text fonts have none; literals in those fonts must
