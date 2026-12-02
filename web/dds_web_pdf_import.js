@@ -833,6 +833,9 @@
     }
 
     function parseAllHandRecordBoards(items) {
+        // Try each known hand-record layout in turn. If none matches —
+        // an unsupported layout or a non-bridge PDF —
+        // loadAllBoardsFromHandRecordPdf surfaces a "could not import" error.
         if (dealerMarkers(items).length > 0) {
             try {
                 return parseAllBridgeComposerBoards(items);
@@ -1167,6 +1170,8 @@
         // TextDecoder("latin1"): browsers implement that label as
         // Windows-1252, remapping 0x80-0x9F (0x80 -> U+20AC), which corrupts
         // raw PDF font codes before ToUnicode mapping / `& 0xff` can see them.
+        // Chunked because Function#apply spreads the array as arguments:
+        // a whole multi-MB PDF in one call exceeds argument-count limits.
         const view = bytes instanceof Uint8Array
             ? bytes
             : Uint8Array.from(bytes);
@@ -1719,7 +1724,8 @@
                         .test(message)
                 ) {
                     throw new Error(
-                        "no hand-record board diagrams found in PDF"
+                        "could not import this PDF: no hand-record board "
+                        + "diagrams found (unsupported layout)"
                     );
                 }
                 throw error;

@@ -8847,7 +8847,7 @@ test("loadAllBoardsFromHandRecordPdf rejects placeholder PDFs clearly", async ()
     const bytes = new Uint8Array(readFileSync(pdfPath));
     await assert.rejects(
         () => ctx.loadAllBoardsFromHandRecordPdf(bytes),
-        /no hand-record board diagrams found/i
+        /could not import this PDF: no hand-record board diagrams found/i
     );
 });
 
