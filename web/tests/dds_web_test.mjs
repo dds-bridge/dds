@@ -8204,6 +8204,21 @@ test("parseAllBridgeComposerBoards returns board 17 from fixture", () => {
     assert.equal(boards[0].hands.west.diamonds, "KQJT97");
 });
 
+test("parseAllBridgeComposerBoards discovers board numbers beside mapped diamond glyphs", () => {
+    // When a BridgeComposer font's ToUnicode maps the diamond byte to the
+    // real diamond point, board-number discovery must still find the North
+    // diamond row (it used to recognize only the WinAnsi glyph).
+    const ctx = loadDdsWeb(createMockDocument());
+    const items = board17PdfItems().map((item) =>
+        item.text === "\u00a8" ? { ...item, text: "\u2666" } : item
+    );
+    const boards = ctx.parseAllBridgeComposerBoards(items);
+    assert.equal(boards.length, 1);
+    assert.equal(boards[0].boardNumber, "17");
+    assert.equal(boards[0].hands.north.diamonds, "43");
+    assert.equal(boards[0].hands.west.diamonds, "KQJT97");
+});
+
 test("handsToDottedDeal formats NESW dotted holdings", () => {
     const ctx = loadDdsWeb(createMockDocument());
     const dotted = ctx.handsToDottedDeal({
@@ -8952,6 +8967,37 @@ test("parseAllSeatLabelHandRecordBoards extracts boards at twice the print scale
     assert.equal(boards[0].hands.east.clubs, "QJ9432");
     assert.equal(boards[0].hands.south.spades, "T974");
     assert.equal(boards[0].hands.west.spades, "AK52");
+});
+
+test("parseAllSeatLabelHandRecordBoards keeps adjacent boards at quarter scale", () => {
+    // At 0.25x the previous board's East label sits left of, and nearer to,
+    // the next board's heading than that board's own East label; picking it
+    // would invert the derived scale and silently drop the second board.
+    const ctx = loadDdsWeb(createMockDocument());
+    const items = [
+        ...seatLabelBoardItems(1, 57, 709, {
+            north: ["Q", "KQ54", "AKJ643", "108"],
+            west: ["AK52", "7", "Q9852", "A65"],
+            east: ["J863", "J6", "7", "QJ9432"],
+            south: ["10974", "A109832", "10", "K7"],
+        }, 0.25),
+        ...seatLabelBoardItems(2, 147, 709, {
+            north: ["A42", "KJ652", "32", "A73"],
+            west: ["\u2014", "Q943", "AK10854", "852"],
+            east: ["KQ7653", "7", "J96", "Q64"],
+            south: ["J1098", "A108", "Q7", "KJ109"],
+        }, 0.25),
+    ];
+
+    const boards = ctx.parseAllSeatLabelHandRecordBoards(items);
+
+    assert.equal(boards.length, 2);
+    assert.deepEqual(
+        [...boards.map((board) => board.boardNumber)],
+        ["1", "2"]
+    );
+    assert.equal(boards[1].hands.east.spades, "KQ7653");
+    assert.equal(boards[1].hands.west.spades, "");
 });
 
 test("parseAllSeatLabelHandRecordBoards rejects items without Board headings", () => {

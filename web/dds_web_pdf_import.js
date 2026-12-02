@@ -124,7 +124,9 @@
     function boardNumberCandidates(inCell, dealer, options) {
         const requireDiamondRow = !!(options && options.requireDiamondRow);
         const northDiamonds = inCell.filter(function (item) {
-            return item.text === "\u00a8"
+            // Accept the WinAnsi glyph and the Unicode diamond a ToUnicode
+            // map may have produced from it.
+            return BRIDGE_SUIT_BY_CHAR[item.text] === "diamonds"
                 && item.x > dealer.x + 250
                 && item.x < dealer.x + 550;
         });
@@ -684,6 +686,12 @@
             const dx = item.x - heading.x;
             const dy = heading.y - item.y;
             if (dx < -25 || dx > 750 || dy < -25 || dy > 450) {
+                continue;
+            }
+            // An East label left of the heading belongs to the previous
+            // board; at reduced scales it can be nearer than this board's
+            // own East label and would invert the derived seat scale.
+            if (seat === "east" && dx < 0) {
                 continue;
             }
             const dist = dx * dx + dy * dy;
