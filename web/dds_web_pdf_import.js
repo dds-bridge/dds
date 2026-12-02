@@ -703,6 +703,12 @@
             if (seat === "east" && dx < 0) {
                 continue;
             }
+            // West/East/South labels sit below their heading, so a label
+            // above it belongs to the board stacked on top; at reduced
+            // scales its South is nearer than this board's own South.
+            if (seat !== "north" && dy < 0) {
+                continue;
+            }
             const dist = dx * dx + dy * dy;
             if (!candidates[seat] || dist < candidates[seat].dist) {
                 candidates[seat] = { item: item, dx: dx, dy: dy, dist: dist };

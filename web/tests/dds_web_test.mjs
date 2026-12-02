@@ -9033,6 +9033,37 @@ test("parseAllSeatLabelHandRecordBoards keeps adjacent boards at quarter scale",
     assert.equal(boards[1].hands.west.spades, "");
 });
 
+test("parseAllSeatLabelHandRecordBoards keeps vertically stacked boards at reduced scale", () => {
+    // At 0.1x the previous board's South label sits just above the next
+    // board's heading (nearer than that board's own South); picking it
+    // would fail the South offset check and silently drop the board.
+    const ctx = loadDdsWeb(createMockDocument());
+    const items = [
+        ...seatLabelBoardItems(1, 23, 1000, {
+            north: ["Q", "KQ54", "AKJ643", "108"],
+            west: ["AK52", "7", "Q9852", "A65"],
+            east: ["J863", "J6", "7", "QJ9432"],
+            south: ["10974", "A109832", "10", "K7"],
+        }, 0.1),
+        ...seatLabelBoardItems(2, 23, 1000 - 315 * 0.1, {
+            north: ["A42", "KJ652", "32", "A73"],
+            west: ["\u2014", "Q943", "AK10854", "852"],
+            east: ["KQ7653", "7", "J96", "Q64"],
+            south: ["J1098", "A108", "Q7", "KJ109"],
+        }, 0.1),
+    ];
+
+    const boards = ctx.parseAllSeatLabelHandRecordBoards(items);
+
+    assert.equal(boards.length, 2);
+    assert.deepEqual(
+        [...boards.map((board) => board.boardNumber)],
+        ["1", "2"]
+    );
+    assert.equal(boards[1].hands.south.spades, "JT98");
+    assert.equal(boards[1].hands.east.spades, "KQ7653");
+});
+
 test("parseAllSeatLabelHandRecordBoards rejects items without Board headings", () => {
     const ctx = loadDdsWeb(createMockDocument());
     assert.throws(
