@@ -9038,6 +9038,30 @@ test("extractPdfTextItemsFromContent maps literal Tj and TJ through ToUnicode", 
     );
 });
 
+test("extractPdfTextItemsFromContent restores the active font on Q for Tj and TJ", () => {
+    // PDF q/Q save and restore the graphics state (including the font).
+    // A temporary mapped font inside q...Q must not leak its ToUnicode
+    // into literals drawn after Q, or e.g. "Board 2" could decode as
+    // "♠oard 2" and board discovery would fail.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    const byFont = {
+        TT8: { map: { 0x42: 0x2660 }, codeByteWidth: 1 },
+    };
+    const content = Buffer.from(
+        "BT\n/F1 12 Tf\nq\n/TT8 12 Tf\n(B) Tj\n[(B)] TJ\nQ\n(B) Tj\n[(B)] TJ\nET\n",
+        "latin1"
+    );
+    const items = ctx.extractPdfTextItemsFromContent(
+        new Uint8Array(content),
+        byFont
+    );
+    assert.equal(
+        Array.from(items, (item) => item.text).join(""),
+        "\u2660\u2660BB"
+    );
+});
+
 test("extractPdfTextItemsFromContent does not borrow another font's ToUnicode for literals", () => {
     // BridgeComposer pages carry a single subset font with a ToUnicode map
     // while the ordinary text fonts have none; literals in those fonts must

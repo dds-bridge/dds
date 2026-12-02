@@ -1471,7 +1471,10 @@
         let ctm = [1, 0, 0, 1, 0, 0];
         let activeFont = null;
         let activeToUnicode = pdfActiveToUnicode(toUnicodeByFont, null);
-        // Walk cm / Tm / Td / Tf / Tj / TJ. Latin-1 decode is fine for ASCII ops.
+        // q/Q save and restore the graphics state (CTM and text font), so a
+        // temporary font selection must not leak past Q.
+        const graphicsStateStack = [];
+        // Walk cm / Tm / Td / Tf / Tj / TJ / q / Q. Latin-1 decode is fine for ASCII ops.
         const content = pdfLatin1(decBytes);
         const num = "-?\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?";
         const tokenRe = new RegExp(
@@ -1480,12 +1483,28 @@
             + "|(/[A-Za-z][\\w+\\-]*\\s+" + num + "\\s+Tf)"
             + "|(\\((?:\\\\.|[^\\\\)])*\\)\\s*Tj)"
             + "|(<[0-9A-Fa-f\\s]+>\\s*Tj)"
-            + "|(\\[(?:[^\\]]*)\\]\\s*TJ)",
+            + "|(\\[(?:[^\\]]*)\\]\\s*TJ)"
+            + "|(\\b[qQ]\\b)",
             "g"
         );
         let match;
         while ((match = tokenRe.exec(content)) !== null) {
             const token = match[0];
+            if (token === "q" || token === "Q") {
+                if (token === "q") {
+                    graphicsStateStack.push({
+                        ctm: ctm.slice(),
+                        activeFont: activeFont,
+                        activeToUnicode: activeToUnicode
+                    });
+                } else if (graphicsStateStack.length > 0) {
+                    const saved = graphicsStateStack.pop();
+                    ctm = saved.ctm;
+                    activeFont = saved.activeFont;
+                    activeToUnicode = saved.activeToUnicode;
+                }
+                continue;
+            }
             if (token.endsWith("cm")) {
                 const parts = token.trim().split(/\s+/);
                 ctm = parts.slice(0, 6).map(parseFloat);
