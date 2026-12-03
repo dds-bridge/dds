@@ -9272,3 +9272,73 @@ test("loadAllBoardsFromHandRecordPdf loads Soloway Knockouts seat-label PDF", as
     assert.equal(boards[29].hands.north.spades, "K83");
     assert.equal(boards[29].hands.south.diamonds, "JT9762");
 });
+
+test("loadAllBoardsFromHandRecordPdf loads Soloway KO quarterfinal PDF", async () => {
+    // Compact "N Deals" cells like Deep Finesse regionals, but holdings
+    // are contiguous ranks ("AKQ98") beside Unicode suit glyphs, with the
+    // ten as "10"; 30 boards across two board pages plus an overflow page.
+    const pdfPath = findHandRecordPdfPath("soloway_ko_qf_sets_3_and_4.pdf");
+    if (!pdfPath) {
+        return;
+    }
+    const { inflateSync } = await import("node:zlib");
+    const document = createMockDocument();
+    document.__ddsInflateZlib = (bytes) =>
+        new Uint8Array(inflateSync(Buffer.from(bytes)));
+    const ctx = loadDdsWeb(document);
+    const bytes = new Uint8Array(readFileSync(pdfPath));
+    const boards = await ctx.loadAllBoardsFromHandRecordPdf(bytes);
+
+    assert.equal(boards.length, 30);
+    assert.deepEqual(
+        [...boards.map((board) => board.boardNumber)],
+        Array.from({ length: 30 }, (_, i) => String(i + 1))
+    );
+    assert.equal(
+        JSON.stringify(boards[0].hands),
+        JSON.stringify({
+            north: {
+                spades: "AKQ98",
+                hearts: "72",
+                diamonds: "QJT",
+                clubs: "J94",
+            },
+            west: {
+                spades: "J63",
+                hearts: "J865",
+                diamonds: "98",
+                clubs: "7532",
+            },
+            east: {
+                spades: "74",
+                hearts: "Q3",
+                diamonds: "AK7432",
+                clubs: "QT6",
+            },
+            south: {
+                spades: "T52",
+                hearts: "AKT94",
+                diamonds: "65",
+                clubs: "AK8",
+            },
+        })
+    );
+    // Every board must be a complete, duplicate-free deal.
+    for (const board of boards) {
+        for (const suit of ["spades", "hearts", "diamonds", "clubs"]) {
+            const ranks = ["north", "east", "south", "west"]
+                .map((seat) => board.hands[seat][suit])
+                .join("");
+            assert.equal(
+                [...ranks].sort().join(""),
+                [..."AKQJT98765432"].sort().join(""),
+                "board " + board.boardNumber + " " + suit
+            );
+        }
+    }
+    // Board 19 opens the second board page.
+    assert.equal(boards[18].hands.north.spades, "K4");
+    assert.equal(boards[18].hands.north.hearts, "AKQ8");
+    assert.equal(boards[18].hands.east.diamonds, "JT98");
+    assert.equal(boards[18].hands.south.clubs, "T2");
+});

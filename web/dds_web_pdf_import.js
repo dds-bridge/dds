@@ -295,14 +295,17 @@
      * void as "-----") with no WinAnsi suit glyphs.
      */
     function isDeepFinesseHoldingText(text) {
-        if (text === "-----" || text === "-" || text === "—") {
+        if (text === "-----" || isBridgeVoidText(text)) {
             return true;
         }
-        return /^(?:10|[AKQJT98765432])(?: (?:10|[AKQJT98765432]))*$/.test(text);
+        // Space-separated ranks ("A K 9 8") or one contiguous string
+        // ("AK98") beside a suit glyph, as Soloway KO sheets print them.
+        return /^(?:10|[AKQJT98765432])(?: (?:10|[AKQJT98765432]))*$/.test(text)
+            || /^(?:10|[AKQJT98765432])+$/.test(text);
     }
 
     function normalizeDeepFinesseHolding(raw) {
-        if (!raw || raw === "-----" || raw === "-" || raw === "—") {
+        if (!raw || raw === "-----" || isBridgeVoidText(raw)) {
             return "";
         }
         return String(raw).replace(/ /g, "").replace(/10/g, "T");
@@ -319,10 +322,15 @@
 
     function deepFinesseBoardNumber(inCell, dealer) {
         const candidates = inCell.filter(function (item) {
+            // The board number sits just below the dealer line; a Par
+            // score from the board above ("140") can share its column
+            // above the line and must not win.
+            const belowDealer = dealer.y - item.y;
             return /^[1-9]\d*$/.test(item.text)
                 && item.x >= dealer.x + 100
                 && item.x <= dealer.x + 140
-                && Math.abs(item.y - dealer.y) <= 20;
+                && belowDealer >= 0
+                && belowDealer <= 25;
         });
         candidates.sort(function (a, b) {
             return a.x - b.x;
@@ -368,7 +376,7 @@
                 inCell, dealer, 80, 115, 40, 85, boardLabel, "east"
             ),
             south: deepFinesseSeatHoldings(
-                inCell, dealer, 40, 75, 85, 130, boardLabel, "south"
+                inCell, dealer, 40, 75, 80, 130, boardLabel, "south"
             )
         };
         for (const direction of DIRECTIONS) {
