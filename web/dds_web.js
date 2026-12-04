@@ -61,6 +61,7 @@
             updateContractStatus
             updateResultTableHint
             importDealFromText
+            dealerVulnerabilityForBoard
             chooseDealFile
             handleDealFileSelected
             fillFormWithTestData
@@ -978,6 +979,7 @@ function importDealFromText(text) {
                 deal.south,
                 deal.west,
             ]);
+            updateBoardInfo(entries[0].boardNumber);
             return "";
         }
         handRecordBoards = entries.map(function (entry) {
@@ -1058,11 +1060,59 @@ function updateHandRecordNav() {
     updateHandRecordAreaVisibility();
 }
 
+// Duplicate-bridge rotation presumed for imported boards: the dealer
+// cycles North, East, South, West and the vulnerability follows the
+// standard 16-board cycle (board 17 presumes the same as board 1).
+const BOARD_DEALER_CYCLE = ["North", "East", "South", "West"];
+const BOARD_VULNERABILITY_CYCLE = [
+    "None", "N-S", "E-W", "Both",
+    "N-S", "E-W", "Both", "None",
+    "E-W", "Both", "None", "N-S",
+    "Both", "None", "N-S", "E-W",
+];
+
+function dealerVulnerabilityForBoard(boardNumber) {
+    const number = Number(boardNumber);
+    if (!Number.isInteger(number) || number < 1) {
+        return null;
+    }
+    return {
+        dealer: BOARD_DEALER_CYCLE[(number - 1) % 4],
+        vulnerability: BOARD_VULNERABILITY_CYCLE[(number - 1) % 16],
+    };
+}
+
+function updateBoardInfo(boardNumber) {
+    const el = document.getElementById("board-info");
+    if (!el) {
+        return;
+    }
+    const info = dealerVulnerabilityForBoard(boardNumber);
+    if (!info) {
+        el.textContent = "";
+        el.hidden = true;
+        return;
+    }
+    el.textContent =
+        "Dealer: " + info.dealer + "\nVul: " + info.vulnerability;
+    el.hidden = false;
+}
+
+function clearBoardInfo() {
+    const el = document.getElementById("board-info");
+    if (!el) {
+        return;
+    }
+    el.textContent = "";
+    el.hidden = true;
+}
+
 function clearHandRecordSession() {
     handRecordBoards = [];
     handRecordIndex = 0;
     updateHandRecordNav();
     setHandRecordStatus("", false);
+    clearBoardInfo();
 }
 
 function showHandRecordBoard(index) {
@@ -1074,6 +1124,7 @@ function showHandRecordBoard(index) {
     fillFormWithTestData(handsToDottedDeal(board.hands));
     updateHandRecordNav();
     setHandRecordStatus("", false);
+    updateBoardInfo(board.boardNumber);
 }
 function handRecordPrev() {
     if (handRecordIndex <= 0) {

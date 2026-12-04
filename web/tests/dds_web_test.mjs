@@ -195,6 +195,7 @@ function createMockDocument(initialValues = {}) {
     makeElement("play-bar");
     makeElement("play-hint");
     makeElement("play-score");
+    makeElement("board-info");
     makeElement("edit-hands");
     makeElement("result-table-hint");
     makeElement("hand-record").hidden = true;
@@ -8499,6 +8500,122 @@ test("showHandRecordBoard fills the diagram and updates nav", () => {
 
     ctx.handRecordPrev();
     assert.equal(document.element("north_spades").value, "942");
+});
+
+test("dealerVulnerabilityForBoard follows the standard 16-board rotation", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    // Duplicate-bridge rotation: dealer cycles N, E, S, W and the
+    // vulnerability repeats every 16 boards.
+    const expected = [
+        ["North", "None"], ["East", "N-S"], ["South", "E-W"], ["West", "Both"],
+        ["North", "N-S"], ["East", "E-W"], ["South", "Both"], ["West", "None"],
+        ["North", "E-W"], ["East", "Both"], ["South", "None"], ["West", "N-S"],
+        ["North", "Both"], ["East", "None"], ["South", "N-S"], ["West", "E-W"],
+    ];
+    expected.forEach(([dealer, vulnerability], index) => {
+        const info = ctx.dealerVulnerabilityForBoard(String(index + 1));
+        assert.equal(info.dealer, dealer, "board " + (index + 1) + " dealer");
+        assert.equal(
+            info.vulnerability,
+            vulnerability,
+            "board " + (index + 1) + " vulnerability"
+        );
+    });
+    // The cycle wraps: board 17 matches board 1, board 32 matches board 16.
+    assert.equal(ctx.dealerVulnerabilityForBoard("17").dealer, "North");
+    assert.equal(ctx.dealerVulnerabilityForBoard("17").vulnerability, "None");
+    assert.equal(ctx.dealerVulnerabilityForBoard("32").dealer, "West");
+    assert.equal(ctx.dealerVulnerabilityForBoard("32").vulnerability, "E-W");
+    // No presumption is possible without a positive integer board number.
+    assert.equal(ctx.dealerVulnerabilityForBoard("0"), null);
+    assert.equal(ctx.dealerVulnerabilityForBoard("-3"), null);
+    assert.equal(ctx.dealerVulnerabilityForBoard("abc"), null);
+    assert.equal(ctx.dealerVulnerabilityForBoard(""), null);
+    assert.equal(ctx.dealerVulnerabilityForBoard(null), null);
+});
+
+test("showHandRecordBoard shows presumed dealer and vulnerability", () => {
+    // Hand-record boards (PDF or multi-deal PBN) carry only a board
+    // number; dealer/vulnerability follow the usual rotation.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document, {
+        scheduleDealSolve() {
+            return Promise.resolve();
+        },
+    });
+    const hand = {
+        spades: "AKQ",
+        hearts: "AKQ",
+        diamonds: "AKQ",
+        clubs: "AKQJT",
+    };
+    ctx.handRecordBoards = [
+        { boardNumber: "17", hands: { north: hand, east: hand, south: hand, west: hand } },
+        { boardNumber: "18", hands: { north: hand, east: hand, south: hand, west: hand } },
+    ];
+
+    ctx.showHandRecordBoard(0);
+
+    assert.equal(document.element("board-info").hidden, false);
+    assert.equal(
+        document.element("board-info").textContent,
+        "Dealer: North\nVul: None"
+    );
+
+    ctx.handRecordNext();
+
+    assert.equal(
+        document.element("board-info").textContent,
+        "Dealer: East\nVul: N-S"
+    );
+});
+
+test("importDealFromText shows dealer and vulnerability for one PBN deal", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document, {
+        scheduleDealSolve() {
+            return Promise.resolve();
+        },
+    });
+    const text = [
+        `[Board "7"]`,
+        `[Deal "${LIST1_PBN}"]`,
+    ].join("\n");
+
+    const err = ctx.importDealFromText(text);
+
+    assert.equal(err, "");
+    assert.equal(document.element("board-info").hidden, false);
+    assert.equal(
+        document.element("board-info").textContent,
+        "Dealer: South\nVul: Both"
+    );
+});
+
+test("clearHandRecordSession hides the board info", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document, {
+        scheduleDealSolve() {
+            return Promise.resolve();
+        },
+    });
+    const hand = {
+        spades: "AKQ",
+        hearts: "AKQ",
+        diamonds: "AKQ",
+        clubs: "AKQJT",
+    };
+    ctx.handRecordBoards = [
+        { boardNumber: "1", hands: { north: hand, east: hand, south: hand, west: hand } },
+        { boardNumber: "2", hands: { north: hand, east: hand, south: hand, west: hand } },
+    ];
+    ctx.showHandRecordBoard(0);
+    assert.equal(document.element("board-info").hidden, false);
+
+    ctx.clearHandRecordSession();
+
+    assert.equal(document.element("board-info").hidden, true);
+    assert.equal(document.element("board-info").textContent, "");
 });
 
 test("extractPdfTextItems + parseBridgeComposerBoard loads board 17 from ACBL PDF", async () => {
