@@ -6208,6 +6208,22 @@ test("parseAllDealsFromText preserves Dealer and Vulnerable tags", () => {
     assert.equal(deals[0].vulnerability, "None");
 });
 
+test("parseAllDealsFromText ignores Board and Dealer tags inside PBN comments", () => {
+    // Commented-out metadata must not surface as dealer/vul or a known board.
+    const ctx = loadDdsWeb(createMockDocument());
+    const text = [
+        `; [Board "7"]`,
+        `; [Dealer "W"]`,
+        `{ [Vulnerable "None"] }`,
+        `[Deal "${LIST1_PBN}"]`,
+    ].join("\n");
+    const deals = ctx.parseAllDealsFromText(text);
+    assert.equal(deals.length, 1);
+    assert.equal(deals[0].boardNumberKnown, false);
+    assert.equal(deals[0].dealer, null);
+    assert.equal(deals[0].vulnerability, null);
+});
+
 test("parseAllDealsFromText does not reuse a prior Board tag for an untitled deal", () => {
     const ctx = loadDdsWeb(createMockDocument());
     const text = [

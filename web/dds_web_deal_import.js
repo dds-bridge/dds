@@ -322,12 +322,20 @@
         return parsePbnDealString("N:" + hands.join(" "));
     }
 
+    function stripPbnComments(text) {
+        // PBN: ";" to end of line, and "{ ... }" (non-nested) curly comments.
+        return String(text)
+            .replace(/\{[^}]*\}/g, " ")
+            .replace(/;[^\r\n]*/g, " ");
+    }
+
     function lastPbnTagValue(preceding, tagName) {
+        const cleaned = stripPbnComments(preceding);
         const re = new RegExp(
             "\\[" + tagName + "\\s+\"([^\"]+)\"\\s*\\]",
             "gi"
         );
-        const tags = preceding.match(re);
+        const tags = cleaned.match(re);
         if (!tags || tags.length === 0) {
             return null;
         }
