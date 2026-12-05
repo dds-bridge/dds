@@ -6244,6 +6244,25 @@ test("parseAllDealsFromText keeps real tags when braces appear inside semicolon 
     assert.equal(deals[0].vulnerability, "None");
 });
 
+test("parseAllDealsFromText keeps real tags when escaped quotes precede a brace", () => {
+    // An escaped quote must not end the quoted value; otherwise `{` in
+    // The "{Final" starts a curly comment that swallows Dealer/Vulnerable.
+    const ctx = loadDdsWeb(createMockDocument());
+    const text = [
+        `[Event "The \\"{Final\\""]`,
+        `[Board "7"]`,
+        `[Dealer "W"]`,
+        `[Vulnerable "None"]`,
+        `[Deal "${LIST1_PBN}"]`,
+    ].join("\n");
+    const deals = ctx.parseAllDealsFromText(text);
+    assert.equal(deals.length, 1);
+    assert.equal(deals[0].boardNumber, "7");
+    assert.equal(deals[0].boardNumberKnown, true);
+    assert.equal(deals[0].dealer, "W");
+    assert.equal(deals[0].vulnerability, "None");
+});
+
 test("parseAllDealsFromText does not reuse a prior Board tag for an untitled deal", () => {
     const ctx = loadDdsWeb(createMockDocument());
     const text = [

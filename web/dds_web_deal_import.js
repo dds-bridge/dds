@@ -360,6 +360,12 @@
                     const next = source.charAt(i);
                     out += next;
                     i++;
+                    // Consume the escaped char so \" does not end the value.
+                    if (next === "\\" && i < source.length) {
+                        out += source.charAt(i);
+                        i++;
+                        continue;
+                    }
                     if (next === "\"") {
                         break;
                     }
