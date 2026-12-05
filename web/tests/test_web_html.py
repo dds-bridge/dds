@@ -405,6 +405,11 @@ class DdsWebHtmlCoiTest(unittest.TestCase):
         ne = text.index('grid-filler-ne')
         self.assertLess(nw, score)
         self.assertLess(score, ne)
+        # Presumed dealer/vulnerability for imported boards lives there too.
+        self.assertIn('id="board-info"', text)
+        board_info = text.index('id="board-info"')
+        self.assertLess(nw, board_info)
+        self.assertLess(board_info, ne)
 
     def test_disables_coep_credentialless_before_coi_serviceworker(self) -> None:
         # coi-serviceworker defaults to COEP: credentialless. Safari / iOS WebKit
