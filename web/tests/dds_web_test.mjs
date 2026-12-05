@@ -6187,6 +6187,25 @@ test("parseAllDealsFromText numbers untitled PBN deals from 1", () => {
     assert.equal(deals.length, 2);
     assert.equal(deals[0].boardNumber, "1");
     assert.equal(deals[1].boardNumber, "2");
+    // Navigation indices are not real board numbers for dealer/vul inference.
+    assert.equal(deals[0].boardNumberKnown, false);
+    assert.equal(deals[1].boardNumberKnown, false);
+});
+
+test("parseAllDealsFromText preserves Dealer and Vulnerable tags", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    const text = [
+        `[Board "7"]`,
+        `[Dealer "W"]`,
+        `[Vulnerable "None"]`,
+        `[Deal "${LIST1_PBN}"]`,
+    ].join("\n");
+    const deals = ctx.parseAllDealsFromText(text);
+    assert.equal(deals.length, 1);
+    assert.equal(deals[0].boardNumber, "7");
+    assert.equal(deals[0].boardNumberKnown, true);
+    assert.equal(deals[0].dealer, "W");
+    assert.equal(deals[0].vulnerability, "None");
 });
 
 test("parseAllDealsFromText does not reuse a prior Board tag for an untitled deal", () => {
@@ -8550,8 +8569,16 @@ test("showHandRecordBoard shows presumed dealer and vulnerability", () => {
         clubs: "AKQJT",
     };
     ctx.handRecordBoards = [
-        { boardNumber: "17", hands: { north: hand, east: hand, south: hand, west: hand } },
-        { boardNumber: "18", hands: { north: hand, east: hand, south: hand, west: hand } },
+        {
+            boardNumber: "17",
+            boardNumberKnown: true,
+            hands: { north: hand, east: hand, south: hand, west: hand },
+        },
+        {
+            boardNumber: "18",
+            boardNumberKnown: true,
+            hands: { north: hand, east: hand, south: hand, west: hand },
+        },
     ];
 
     ctx.showHandRecordBoard(0);
@@ -8592,6 +8619,70 @@ test("importDealFromText shows dealer and vulnerability for one PBN deal", () =>
     );
 });
 
+test("importDealFromText prefers explicit Dealer and Vulnerable over board rotation", () => {
+    // Board 7 would presume South/Both; the file's own tags win.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document, {
+        scheduleDealSolve() {
+            return Promise.resolve();
+        },
+    });
+    const text = [
+        `[Board "7"]`,
+        `[Dealer "W"]`,
+        `[Vulnerable "None"]`,
+        `[Deal "${LIST1_PBN}"]`,
+    ].join("\n");
+
+    const err = ctx.importDealFromText(text);
+
+    assert.equal(err, "");
+    assert.equal(document.element("board-info").hidden, false);
+    assert.equal(
+        document.element("board-info").textContent,
+        "Dealer: West\nVul: None"
+    );
+});
+
+test("importDealFromText hides dealer and vulnerability when board number is unknown", () => {
+    // A bare Deal (or sol/LIN) gets a navigation index of "1", which must
+    // not be treated as board 1 (North/None).
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document, {
+        scheduleDealSolve() {
+            return Promise.resolve();
+        },
+    });
+
+    const err = ctx.importDealFromText(`[Deal "${LIST1_PBN}"]`);
+
+    assert.equal(err, "");
+    assert.equal(document.element("north_spades").value, "Q87");
+    assert.equal(document.element("board-info").hidden, true);
+    assert.equal(document.element("board-info").textContent, "");
+});
+
+test("importDealFromText does not presume dealer/vul from untitled multi-deal indices", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document, {
+        scheduleDealSolve() {
+            return Promise.resolve();
+        },
+    });
+    const text = [
+        `[Deal "${LIST1_PBN}"]`,
+        `[Deal "${EVERYONE_3N_PBN}"]`,
+    ].join("\n");
+
+    const err = ctx.importDealFromText(text);
+
+    assert.equal(err, "");
+    assert.equal(document.element("hand-record-nav").hidden, false);
+    assert.equal(document.element("board-info").hidden, true);
+    ctx.handRecordNext();
+    assert.equal(document.element("board-info").hidden, true);
+});
+
 test("clearHandRecordSession hides the board info", () => {
     const document = createMockDocument();
     const ctx = loadDdsWeb(document, {
@@ -8606,8 +8697,16 @@ test("clearHandRecordSession hides the board info", () => {
         clubs: "AKQJT",
     };
     ctx.handRecordBoards = [
-        { boardNumber: "1", hands: { north: hand, east: hand, south: hand, west: hand } },
-        { boardNumber: "2", hands: { north: hand, east: hand, south: hand, west: hand } },
+        {
+            boardNumber: "1",
+            boardNumberKnown: true,
+            hands: { north: hand, east: hand, south: hand, west: hand },
+        },
+        {
+            boardNumber: "2",
+            boardNumberKnown: true,
+            hands: { north: hand, east: hand, south: hand, west: hand },
+        },
     ];
     ctx.showHandRecordBoard(0);
     assert.equal(document.element("board-info").hidden, false);

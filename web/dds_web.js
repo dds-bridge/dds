@@ -979,12 +979,15 @@ function importDealFromText(text) {
                 deal.south,
                 deal.west,
             ]);
-            updateBoardInfo(entries[0].boardNumber);
+            updateBoardInfo(entries[0]);
             return "";
         }
         handRecordBoards = entries.map(function (entry) {
             return {
                 boardNumber: entry.boardNumber,
+                boardNumberKnown: !!entry.boardNumberKnown,
+                dealer: entry.dealer || null,
+                vulnerability: entry.vulnerability || null,
                 hands: dottedDealToSuitHands(entry.deal),
             };
         });
@@ -1082,19 +1085,94 @@ function dealerVulnerabilityForBoard(boardNumber) {
     };
 }
 
-function updateBoardInfo(boardNumber) {
+const DEALER_DISPLAY = {
+    N: "North", North: "North",
+    E: "East", East: "East",
+    S: "South", South: "South",
+    W: "West", West: "West",
+};
+
+const VULNERABILITY_DISPLAY = {
+    None: "None", Love: "None", "-": "None", o: "None", O: "None",
+    "N-S": "N-S", NS: "N-S", n: "N-S", N: "N-S",
+    "E-W": "E-W", EW: "E-W", e: "E-W", E: "E-W",
+    Both: "Both", All: "Both", b: "Both", B: "Both", a: "Both", A: "Both",
+};
+
+function normalizeDealerDisplay(raw) {
+    if (raw == null || raw === "") {
+        return null;
+    }
+    const key = String(raw).trim();
+    return DEALER_DISPLAY[key] || DEALER_DISPLAY[key.toUpperCase()] || null;
+}
+
+function normalizeVulnerabilityDisplay(raw) {
+    if (raw == null || raw === "") {
+        return null;
+    }
+    const key = String(raw).trim();
+    if (Object.prototype.hasOwnProperty.call(VULNERABILITY_DISPLAY, key)) {
+        return VULNERABILITY_DISPLAY[key];
+    }
+    return null;
+}
+
+/**
+ * Resolve dealer/vulnerability for display. Explicit PBN tags win; otherwise
+ * infer from a known board number. Navigation-only indices do not infer.
+ * Unknown values are omitted (and the corner is hidden if both are unknown).
+ * @param {{boardNumber?:string, boardNumberKnown?:boolean, dealer?:string|null, vulnerability?:string|null}|string|null} meta
+ */
+function resolveBoardInfo(meta) {
+    // Legacy callers passed a bare board number string.
+    if (typeof meta === "string" || typeof meta === "number") {
+        meta = { boardNumber: String(meta), boardNumberKnown: true };
+    }
+    if (!meta) {
+        return null;
+    }
+    let dealer = normalizeDealerDisplay(meta.dealer);
+    let vulnerability = normalizeVulnerabilityDisplay(meta.vulnerability);
+    if (
+        (dealer == null || vulnerability == null)
+        && meta.boardNumberKnown
+    ) {
+        const presumed = dealerVulnerabilityForBoard(meta.boardNumber);
+        if (presumed) {
+            if (dealer == null) {
+                dealer = presumed.dealer;
+            }
+            if (vulnerability == null) {
+                vulnerability = presumed.vulnerability;
+            }
+        }
+    }
+    if (dealer == null && vulnerability == null) {
+        return null;
+    }
+    return { dealer: dealer, vulnerability: vulnerability };
+}
+
+function updateBoardInfo(meta) {
     const el = document.getElementById("board-info");
     if (!el) {
         return;
     }
-    const info = dealerVulnerabilityForBoard(boardNumber);
+    const info = resolveBoardInfo(meta);
     if (!info) {
         el.textContent = "";
         el.hidden = true;
         return;
     }
-    el.textContent =
-        "Dealer: " + info.dealer + "\nVul: " + info.vulnerability;
+    const lines = [];
+    if (info.dealer) {
+        lines.push("Dealer: " + info.dealer);
+    }
+    if (info.vulnerability) {
+        lines.push("Vul: " + info.vulnerability);
+    }
+    el.textContent = lines.join("\n");
     el.hidden = false;
 }
 
@@ -1124,7 +1202,7 @@ function showHandRecordBoard(index) {
     fillFormWithTestData(handsToDottedDeal(board.hands));
     updateHandRecordNav();
     setHandRecordStatus("", false);
-    updateBoardInfo(board.boardNumber);
+    updateBoardInfo(board);
 }
 function handRecordPrev() {
     if (handRecordIndex <= 0) {
@@ -1255,7 +1333,17 @@ async function handleDealFileSelected(input) {
             if (!boards) {
                 return;
             }
-            handRecordBoards = boards;
+            // PDF board numbers come from the sheet ("Board N"), so they are
+            // real for dealer/vul inference.
+            handRecordBoards = boards.map(function (board) {
+                return {
+                    boardNumber: board.boardNumber,
+                    boardNumberKnown: true,
+                    dealer: board.dealer || null,
+                    vulnerability: board.vulnerability || null,
+                    hands: board.hands,
+                };
+            });
             handRecordIndex = 0;
             showHandRecordBoard(0);
             if (result) {

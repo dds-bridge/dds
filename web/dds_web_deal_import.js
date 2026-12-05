@@ -322,20 +322,45 @@
         return parsePbnDealString("N:" + hands.join(" "));
     }
 
-    function boardNumberFromPrecedingTags(preceding, fallback) {
-        const tags = preceding.match(/\[Board\s+"([^"]+)"\s*\]/gi);
+    function lastPbnTagValue(preceding, tagName) {
+        const re = new RegExp(
+            "\\[" + tagName + "\\s+\"([^\"]+)\"\\s*\\]",
+            "gi"
+        );
+        const tags = preceding.match(re);
         if (!tags || tags.length === 0) {
-            return String(fallback);
+            return null;
         }
-        const last = /\[Board\s+"([^"]+)"\s*\]/i.exec(tags[tags.length - 1]);
-        if (!last) {
-            return String(fallback);
+        const last = new RegExp(
+            "\\[" + tagName + "\\s+\"([^\"]+)\"\\s*\\]",
+            "i"
+        ).exec(tags[tags.length - 1]);
+        return last ? last[1].trim() : null;
+    }
+
+    /**
+     * Board / dealer / vulnerability from the PBN tags that precede a Deal.
+     * boardNumberKnown is false when Board is absent: the fallback index is
+     * only for multi-deal navigation, not for dealer/vul inference.
+     */
+    function boardMetaFromPrecedingTags(preceding, fallback) {
+        const boardRaw = lastPbnTagValue(preceding, "Board");
+        let boardNumber;
+        let boardNumberKnown = false;
+        if (boardRaw != null) {
+            boardNumberKnown = true;
+            boardNumber = /^\d+$/.test(boardRaw)
+                ? String(Number(boardRaw))
+                : boardRaw;
+        } else {
+            boardNumber = String(fallback);
         }
-        const raw = last[1].trim();
-        if (/^\d+$/.test(raw)) {
-            return String(Number(raw));
-        }
-        return raw;
+        return {
+            boardNumber: boardNumber,
+            boardNumberKnown: boardNumberKnown,
+            dealer: lastPbnTagValue(preceding, "Dealer"),
+            vulnerability: lastPbnTagValue(preceding, "Vulnerable"),
+        };
     }
 
     function dealIdentityKey(deal) {
@@ -348,7 +373,7 @@
      * Extract every unique PBN [Deal] from text (first copy wins). When none
      * are present, returns a one-element list from the first LIN / DLM /
      * dtest / sol-style deal.
-     * @returns {{boardNumber:string, deal:{north:string,east:string,south:string,west:string}}[]}
+     * @returns {{boardNumber:string, boardNumberKnown:boolean, dealer:string|null, vulnerability:string|null, deal:object}[]}
      */
     function parseAllDealsFromText(text) {
         const source = String(text == null ? "" : text);
@@ -371,11 +396,15 @@
                 continue;
             }
             seen[key] = true;
+            const meta = boardMetaFromPrecedingTags(
+                preceding,
+                deals.length + 1
+            );
             deals.push({
-                boardNumber: boardNumberFromPrecedingTags(
-                    preceding,
-                    deals.length + 1
-                ),
+                boardNumber: meta.boardNumber,
+                boardNumberKnown: meta.boardNumberKnown,
+                dealer: meta.dealer,
+                vulnerability: meta.vulnerability,
                 deal: deal,
             });
         }
@@ -384,7 +413,13 @@
         }
 
         const deal = parseFirstDealFromText(source);
-        return [{ boardNumber: "1", deal: deal }];
+        return [{
+            boardNumber: "1",
+            boardNumberKnown: false,
+            dealer: null,
+            vulnerability: null,
+            deal: deal,
+        }];
     }
 
     /**
