@@ -6224,6 +6224,26 @@ test("parseAllDealsFromText ignores Board and Dealer tags inside PBN comments", 
     assert.equal(deals[0].vulnerability, null);
 });
 
+test("parseAllDealsFromText keeps real tags when braces appear inside semicolon comments", () => {
+    // Stripping {…} before ;-comments would let "; { note" span to a later
+    // "; } end" and swallow the real Dealer/Vulnerable lines between them.
+    const ctx = loadDdsWeb(createMockDocument());
+    const text = [
+        `[Board "7"]`,
+        `; { note`,
+        `[Dealer "W"]`,
+        `[Vulnerable "None"]`,
+        `; } end note`,
+        `[Deal "${LIST1_PBN}"]`,
+    ].join("\n");
+    const deals = ctx.parseAllDealsFromText(text);
+    assert.equal(deals.length, 1);
+    assert.equal(deals[0].boardNumber, "7");
+    assert.equal(deals[0].boardNumberKnown, true);
+    assert.equal(deals[0].dealer, "W");
+    assert.equal(deals[0].vulnerability, "None");
+});
+
 test("parseAllDealsFromText does not reuse a prior Board tag for an untitled deal", () => {
     const ctx = loadDdsWeb(createMockDocument());
     const text = [

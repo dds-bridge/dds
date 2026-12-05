@@ -323,10 +323,53 @@
     }
 
     function stripPbnComments(text) {
-        // PBN: ";" to end of line, and "{ ... }" (non-nested) curly comments.
-        return String(text)
-            .replace(/\{[^}]*\}/g, " ")
-            .replace(/;[^\r\n]*/g, " ");
+        // Walk the text so ";" line comments and "{…}" curly comments cannot
+        // nest into each other, and so braces/semicolons inside "quoted"
+        // tag values stay literal.
+        const source = String(text);
+        let out = "";
+        let i = 0;
+        while (i < source.length) {
+            const ch = source.charAt(i);
+            if (ch === ";") {
+                while (
+                    i < source.length
+                    && source.charAt(i) !== "\n"
+                    && source.charAt(i) !== "\r"
+                ) {
+                    i++;
+                }
+                out += " ";
+                continue;
+            }
+            if (ch === "{") {
+                i++;
+                while (i < source.length && source.charAt(i) !== "}") {
+                    i++;
+                }
+                if (i < source.length) {
+                    i++;
+                }
+                out += " ";
+                continue;
+            }
+            if (ch === "\"") {
+                out += ch;
+                i++;
+                while (i < source.length) {
+                    const next = source.charAt(i);
+                    out += next;
+                    i++;
+                    if (next === "\"") {
+                        break;
+                    }
+                }
+                continue;
+            }
+            out += ch;
+            i++;
+        }
+        return out;
     }
 
     function lastPbnTagValue(preceding, tagName) {
