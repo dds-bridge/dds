@@ -6244,6 +6244,31 @@ test("parseAllDealsFromText keeps real tags when braces appear inside semicolon 
     assert.equal(deals[0].vulnerability, "None");
 });
 
+test("parseAllDealsFromText does not let commented tags after one Deal affect the next", () => {
+    // Record splitting takes tags between Deal N and Deal N+1 as the next
+    // record's preceding text; commented Dealer/Vulnerable there must not
+    // attach to the following board.
+    const ctx = loadDdsWeb(createMockDocument());
+    const text = [
+        `[Board "1"]`,
+        `[Dealer "N"]`,
+        `[Vulnerable "None"]`,
+        `[Deal "${LIST1_PBN}"]`,
+        `; [Dealer "W"]`,
+        `; [Vulnerable "Both"]`,
+        `[Board "2"]`,
+        `[Deal "${EVERYONE_3N_PBN}"]`,
+    ].join("\n");
+    const deals = ctx.parseAllDealsFromText(text);
+    assert.equal(deals.length, 2);
+    assert.equal(deals[0].dealer, "N");
+    assert.equal(deals[0].vulnerability, "None");
+    assert.equal(deals[1].boardNumber, "2");
+    assert.equal(deals[1].boardNumberKnown, true);
+    assert.equal(deals[1].dealer, null);
+    assert.equal(deals[1].vulnerability, null);
+});
+
 test("parseAllDealsFromText keeps real tags when escaped quotes precede a brace", () => {
     // An escaped quote must not end the quoted value; otherwise `{` in
     // The "{Final" starts a curly comment that swallows Dealer/Vulnerable.
