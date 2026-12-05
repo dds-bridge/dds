@@ -1434,6 +1434,9 @@ function rotateClockwise() {
         exitPlay();
     }
     clear_results();
+    // Seat labels in #board-info refer to the imported orientation; after a
+    // clockwise rotation they would name the wrong seats, so clear them.
+    clearBoardInfo();
 
     var hands = [];
 

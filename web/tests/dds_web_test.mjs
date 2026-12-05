@@ -8662,6 +8662,27 @@ test("importDealFromText hides dealer and vulnerability when board number is unk
     assert.equal(document.element("board-info").textContent, "");
 });
 
+test("rotateClockwise clears dealer and vulnerability labels", () => {
+    // After a clockwise seat rotation the imported dealer no longer matches
+    // the seat that holds those cards; hide the corner rather than lie.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document, {
+        scheduleDealSolve() {
+            return Promise.resolve();
+        },
+    });
+    const err = ctx.importDealFromText(
+        [`[Board "7"]`, `[Deal "${LIST1_PBN}"]`].join("\n")
+    );
+    assert.equal(err, "");
+    assert.equal(document.element("board-info").hidden, false);
+
+    ctx.rotateClockwise();
+
+    assert.equal(document.element("board-info").hidden, true);
+    assert.equal(document.element("board-info").textContent, "");
+});
+
 test("importDealFromText does not presume dealer/vul from untitled multi-deal indices", () => {
     const document = createMockDocument();
     const ctx = loadDdsWeb(document, {
