@@ -273,12 +273,31 @@
         }
         const denominations = global.DENOMINATIONS || ["C", "D", "H", "S", "N"];
         const directions = global.DIRECTIONS || ["north", "east", "south", "west"];
+        const dirToHand = global.DIR_TO_HAND || {
+            north: 0,
+            east: 1,
+            south: 2,
+            west: 3,
+        };
+        const hands = typeof global.collectHands === "function"
+            ? global.collectHands()
+            : null;
+        const remainingTricks = hands
+            ? (hands[directions[0]] || []).length
+            : 13;
+        const seatOnLead = typeof global.dealIsPartial === "function" &&
+            hands != null &&
+            global.dealIsPartial(hands);
         for (let strainIndex = 0; strainIndex < DD_STRAINS.length; strainIndex++) {
             const denomination = DD_STRAINS[strainIndex];
             const column = denominations.indexOf(denomination) + 1;
             if (column < 1) {
                 continue;
             }
+            const declarerTricksForStrain = tricks.slice(
+                strainIndex * 4,
+                strainIndex * 4 + 4
+            );
             for (let seatIndex = 0; seatIndex < DD_SEAT_LETTERS.length; seatIndex++) {
                 const direction = directions[seatIndex];
                 const row = directions.indexOf(direction) + 1;
@@ -286,7 +305,16 @@
                 if (!cell) {
                     continue;
                 }
-                cell.innerHTML = String(tricks[strainIndex * 4 + seatIndex]);
+                if (typeof global.ddMatrixCellTricks === "function") {
+                    cell.innerHTML = String(global.ddMatrixCellTricks({
+                        seatHand: dirToHand[direction],
+                        remainingTricks,
+                        declarerTricksForStrain,
+                        seatOnLead,
+                    }));
+                } else {
+                    cell.innerHTML = String(tricks[strainIndex * 4 + seatIndex]);
+                }
             }
         }
         return true;
@@ -325,33 +353,108 @@
         return tricks[strainIndex * 4 + seatIndex];
     }
 
+    function displayTricksForContract(tricks, denomination, seat) {
+        const raw = tricksForContract(tricks, denomination, seat);
+        if (raw == null) {
+            return null;
+        }
+        const directions = global.DIRECTIONS || ["north", "east", "south", "west"];
+        const dirToHand = global.DIR_TO_HAND || {
+            north: 0,
+            east: 1,
+            south: 2,
+            west: 3,
+        };
+        const hands = typeof global.collectHands === "function"
+            ? global.collectHands()
+            : null;
+        const partial = typeof global.dealIsPartial === "function" &&
+            hands != null &&
+            global.dealIsPartial(hands);
+        if (!partial || typeof global.ddMatrixCellTricks !== "function") {
+            return raw;
+        }
+        const strainIndex = DD_STRAINS.indexOf(String(denomination).toUpperCase());
+        return global.ddMatrixCellTricks({
+            seatHand: dirToHand[seat],
+            remainingTricks: (hands[directions[0]] || []).length,
+            declarerTricksForStrain: tricks.slice(
+                strainIndex * 4,
+                strainIndex * 4 + 4
+            ),
+            seatOnLead: true,
+        });
+    }
+
+    function restoreContractSelection(direction, denomination) {
+        global.selectedContractState = { direction, denomination };
+        const table = global.document &&
+            global.document.getElementById("result-table");
+        if (table && table.rows) {
+            const directions = global.DIRECTIONS ||
+                ["north", "east", "south", "west"];
+            const denominations = global.DENOMINATIONS ||
+                ["C", "D", "H", "S", "N"];
+            for (let row = 1; row <= 4; row++) {
+                for (let column = 1; column <= 5; column++) {
+                    const cell = table.rows[row] && table.rows[row].cells[column];
+                    if (cell && cell.classList) {
+                        cell.classList.remove("result-cell-selected");
+                    }
+                }
+            }
+            const row = directions.indexOf(direction) + 1;
+            const column = denominations.indexOf(denomination) + 1;
+            const cell = table.rows[row] && table.rows[row].cells[column];
+            if (cell && cell.classList) {
+                cell.classList.add("result-cell-selected");
+            }
+        }
+        if (typeof global.updateContractStatus === "function") {
+            global.updateContractStatus();
+        }
+    }
+
     function resumeShareUrlPlay(play, cards, tricks) {
         if (!/^[CDHSN][NESW]$/.test(play)) {
             return;
         }
         const denomination = play.charAt(0);
-        const declarer = SEAT_FROM_LETTER[play.charAt(1)];
-        const target = tricksForContract(tricks, denomination, declarer);
+        const seat = SEAT_FROM_LETTER[play.charAt(1)];
+        const target = displayTricksForContract(tricks, denomination, seat);
         if (target == null || typeof global.startPlay !== "function") {
             return;
         }
-        if (!global.startPlay(declarer, denomination, target)) {
+        const hands = typeof global.collectHands === "function"
+            ? global.collectHands()
+            : null;
+        const partial = typeof global.dealIsPartial === "function" &&
+            hands != null &&
+            global.dealIsPartial(hands);
+        // Full deals: seat is declarer (LHO leads). Partial: seat is on lead.
+        const leadSeat = partial ? seat : null;
+        restoreContractSelection(seat, denomination);
+        if (!global.startPlay(seat, denomination, target, leadSeat)) {
             return;
+        }
+        // Undo leaves autoplay off so a forced card stays visible; restore the
+        // same position instead of letting refreshPlayTricks auto-advance.
+        if (global.playState) {
+            global.playState.autoPlay = false;
         }
         const cardText = String(cards || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-        if (!cardText || !global.playState) {
-            return;
-        }
-        for (let i = 0; i + 1 < cardText.length; i += 2) {
-            const key = cardText.slice(i, i + 2);
-            const replay = typeof global.replayPlayState === "function"
-                ? global.replayPlayState(global.playState)
-                : null;
-            const seat = replay && replay.seat;
-            if (!seat || typeof global.appendPlay !== "function") {
-                break;
+        if (cardText && global.playState) {
+            for (let i = 0; i + 1 < cardText.length; i += 2) {
+                const key = cardText.slice(i, i + 2);
+                const replay = typeof global.replayPlayState === "function"
+                    ? global.replayPlayState(global.playState)
+                    : null;
+                const nextSeat = replay && replay.seat;
+                if (!nextSeat || typeof global.appendPlay !== "function") {
+                    break;
+                }
+                global.appendPlay(global.playState, nextSeat, key, false);
             }
-            global.appendPlay(global.playState, seat, key, false);
         }
         if (typeof global.renderPlayUi === "function") {
             global.renderPlayUi();

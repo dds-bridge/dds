@@ -9150,3 +9150,128 @@ test("updateUrl is debounced and skipped before shareUrlLoaded", () => {
     assert.equal(ctx.replaceStateCalls.length, 1);
     assert.match(ctx.location.hash, /deal=/);
 });
+
+test("paintDdTableFromTricks shows leader-side tricks for a partial deal", () => {
+    // Raw DDS snapshot stays declarer-side; cells must match refreshDdTable.
+    const document = createMockDocument(THREE_HANDS_PART_SCORE_PBN);
+    // Give each hand 5 cards so the deal is a valid partial (equal lengths).
+    document.setValue("north_spades", "AKQJT");
+    document.setValue("east_hearts", "AKQJT");
+    document.setValue("south_diamonds", "AKQJT");
+    document.setValue("west_clubs", "AKQJT");
+    for (const direction of DIRECTIONS) {
+        for (const suit of SUITS) {
+            const id = `${direction}_${suit}`;
+            if (!["north_spades", "east_hearts", "south_diamonds", "west_clubs"].includes(id)) {
+                document.setValue(id, "");
+            }
+        }
+    }
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    // Strain S declarer tricks N,E,S,W = 4,2,3,2 → North-on-lead display = 5-2 = 3.
+    const tricks = [
+        4, 2, 3, 2, // S
+        0, 0, 0, 0, // H
+        0, 0, 0, 0, // D
+        0, 0, 0, 0, // C
+        0, 0, 0, 0, // N
+    ];
+    assert.equal(ctx.dealIsPartial(ctx.collectHands()), true);
+    ctx.paintDdTableFromTricks(tricks);
+    assert.equal(
+        document.getElementById("result-table").rows[1].cells[4].innerHTML,
+        "3"
+    );
+});
+
+test("loadFromUrl partial play uses leadSeat and leader-side target", () => {
+    const document = createMockDocument();
+    document.setValue("north_spades", "AKQJT");
+    document.setValue("east_hearts", "AKQJT");
+    document.setValue("south_diamonds", "AKQJT");
+    document.setValue("west_clubs", "AKQJT");
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    const deal = ctx.handsToPbn(ctx.collectHands());
+    const tricks = [
+        4, 2, 3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    const params = new URLSearchParams();
+    params.set("deal", deal);
+    params.set("dd", ctx.encodeDd(tricks));
+    params.set("play", "SN"); // North on lead in spades
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+
+    assert.equal(ctx.playState.leadSeat, "north");
+    assert.equal(ctx.playState.targetTricks, 3); // leader-side, not raw 4
+    assert.equal(ctx.playState.absoluteSideTricks, true);
+});
+
+test("loadFromUrl disables autoPlay when restoring a play position", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dd", PART_SCORE_DD_HEX);
+    params.set("play", "DN");
+    params.set("cards", "H2");
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+    assert.equal(ctx.playState.autoPlay, false);
+
+    // Empty cards (Undo-to-start position) must also keep autoplay off.
+    const opening = new URLSearchParams();
+    opening.set("deal", PART_SCORE_PBN);
+    opening.set("dd", PART_SCORE_DD_HEX);
+    opening.set("play", "DN");
+    opening.set("sum", ctx.urlChecksum(opening));
+    ctx.loadFromUrl("#" + opening.toString());
+    assert.equal(ctx.playState.autoPlay, false);
+});
+
+test("loadFromUrl restores selected contract cell and status for play links", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dd", PART_SCORE_DD_HEX);
+    params.set("play", "DN");
+    params.set("cards", "H2");
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+
+    // Property checks: selectedContractState is a VM-realm object.
+    assert.equal(ctx.selectedContractState.direction, "north");
+    assert.equal(ctx.selectedContractState.denomination, "D");
+    const cell = ctx.document.getElementById("result-table").rows[1].cells[2];
+    assert.equal(cell.classList.contains("result-cell-selected"), true);
+    assert.equal(ctx.document.element("contract-status").hidden, false);
+});
+
+test("flushDeferredShareUrl runs after scheduleDealSolve reaches idle", async () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.installShareUrlHandlers();
+
+    const next = new URLSearchParams();
+    next.set("deal", PART_SCORE_PBN);
+    next.set("vul", "Both");
+    next.set("sum", ctx.urlChecksum(next));
+    const nextHash = "#" + next.toString();
+
+    // Simulate hashchange while a solve worker is queued.
+    ctx.dealSolveQueued = true;
+    ctx.location.hash = nextHash;
+    ctx.dispatchWindowEvent("hashchange");
+    assert.equal(ctx.getShareVulnerability(), "None");
+
+    // Idle transition (as scheduleDealSolve finally does).
+    ctx.dealSolveQueued = false;
+    ctx.dealSolvePending = false;
+    ctx.flushDeferredShareUrl();
+    assert.equal(ctx.getShareVulnerability(), "Both");
+});

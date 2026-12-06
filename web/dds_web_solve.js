@@ -133,6 +133,10 @@
                 dealSolveQueued = false;
                 if (restart) {
                     void global.scheduleDealSolve();
+                } else if (typeof global.flushDeferredShareUrl === "function") {
+                    // Idle only: a mid-solve flush sees dealSolveQueued still true
+                    // and no-ops, leaving the waiting link unloaded.
+                    global.flushDeferredShareUrl();
                 }
             }
         });
@@ -671,9 +675,6 @@
                 }
                 if (typeof global.updateUrl === "function") {
                     global.updateUrl();
-                }
-                if (typeof global.flushDeferredShareUrl === "function") {
-                    global.flushDeferredShareUrl();
                 }
             } finally {
                 module._free(outPtr);
