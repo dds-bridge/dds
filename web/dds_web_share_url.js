@@ -691,16 +691,27 @@
         }
 
         const numTricks = dealTricksCount(candidateHands) || 13;
-        const dd = decodeDd(params.get("dd") || "", numTricks);
-        const play = params.get("play") || "";
+        const ddRaw = params.has("dd") ? String(params.get("dd") || "") : "";
+        const dd = ddRaw ? decodeDd(ddRaw, numTricks) : null;
+        if (ddRaw && !dd) {
+            return reject("This link is damaged or incomplete.");
+        }
+
+        const play = params.has("play") ? String(params.get("play") || "") : "";
+        const cardsRaw = params.has("cards")
+            ? String(params.get("cards") || "")
+            : "";
+        if (cardsRaw && !play) {
+            return reject("This link is damaged or incomplete.");
+        }
         let playPlan = null;
-        if (/^[CDHSN][NESW]$/.test(play)) {
-            if (!dd) {
+        if (play) {
+            if (!/^[CDHSN][NESW]$/.test(play) || !dd) {
                 return reject("This link is damaged or incomplete.");
             }
             playPlan = evaluateShareUrlPlay(
                 play,
-                params.get("cards") || "",
+                cardsRaw,
                 dd,
                 candidateHands
             );

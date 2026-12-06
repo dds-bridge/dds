@@ -9468,6 +9468,45 @@ test("loadFromUrl rejects illegal card ownership in play history", () => {
     assert.equal(ctx.playState, null);
 });
 
+test("loadFromUrl rejects present-but-invalid dd or play before applying", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.lastDdTablePbn = PART_SCORE_PBN;
+    ctx.lastDdTableTricks = PART_SCORE_DD_TRICKS.slice();
+    assert.equal(ctx.startPlay("north", "D", 7), true);
+    ctx.appendPlay(ctx.playState, "east", "H2", false);
+    const beforeHistory = ctx.playState.history.map((p) => p.key).join("");
+
+    const brokenDd = new URLSearchParams();
+    brokenDd.set("deal", PART_SCORE_PBN);
+    brokenDd.set("dd", "broken");
+    brokenDd.set("sum", ctx.urlChecksum(brokenDd));
+    assert.equal(ctx.loadFromUrl("#" + brokenDd.toString()), "rejected");
+    assert.ok(ctx.playState);
+    assert.equal(ctx.playState.history.map((p) => p.key).join(""), beforeHistory);
+
+    const badPlay = new URLSearchParams();
+    badPlay.set("deal", PART_SCORE_PBN);
+    badPlay.set("dd", PART_SCORE_DD_HEX);
+    badPlay.set("play", "DX");
+    badPlay.set("cards", "SA");
+    badPlay.set("sum", ctx.urlChecksum(badPlay));
+    assert.equal(ctx.loadFromUrl("#" + badPlay.toString()), "rejected");
+    assert.ok(ctx.playState);
+    assert.equal(ctx.playState.history.map((p) => p.key).join(""), beforeHistory);
+
+    const cardsWithoutPlay = new URLSearchParams();
+    cardsWithoutPlay.set("deal", PART_SCORE_PBN);
+    cardsWithoutPlay.set("dd", PART_SCORE_DD_HEX);
+    cardsWithoutPlay.set("cards", "H2");
+    cardsWithoutPlay.set("sum", ctx.urlChecksum(cardsWithoutPlay));
+    assert.equal(ctx.loadFromUrl("#" + cardsWithoutPlay.toString()), "rejected");
+    assert.ok(ctx.playState);
+    assert.equal(ctx.playState.history.map((p) => p.key).join(""), beforeHistory);
+});
+
 test("rejected illegal play link leaves the current position unchanged", () => {
     const document = createMockDocument(PART_SCORE_PBN);
     const ctx = loadDdsWeb(document);
