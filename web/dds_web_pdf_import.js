@@ -4,13 +4,15 @@
 //   license that can be found in the LICENSE file or at
 //   https://opensource.org/licenses/MIT
 
-// Hand-record PDF parsers for DDS Web (BridgeComposer / Deep Finesse / compass).
+// Hand-record PDF parsers for DDS Web (BridgeComposer / Deep Finesse /
+// compass / seat-label printouts such as Soloway hand records).
 // Loaded after dds_web_deal_import.js; exports extract/parse helpers on globalThis.
 
 /* eslint-env es6 */
 /* exported normalizeBridgeHolding parseBridgeComposerBoard
             parseAllBridgeComposerBoards parseAllDeepFinesseBoards
-            parseAllCompassHandRecordBoards pdfLatin1
+            parseAllCompassHandRecordBoards parseAllSeatLabelHandRecordBoards
+            pdfLatin1
             extractPdfTextItems loadAllBoardsFromHandRecordPdf handsToDottedDeal */
 
 "use strict";
@@ -21,13 +23,36 @@
 
     // BridgeComposer / ACBL hand-record PDFs encode suit symbols as WinAnsi bytes
     // (ª©¨§) and void as U+0097. Holdings write the ten as "10".
+    // Unicode suit points are accepted too (seat-label printouts use them);
+    // U+2660-U+2667 are all suit symbols, black and white variants alike.
     const BRIDGE_SUIT_BY_CHAR = {
         "\u00aa": "spades",
         "\u00a9": "hearts",
         "\u00a8": "diamonds",
-        "\u00a7": "clubs"
+        "\u00a7": "clubs",
+        "\u2660": "spades",
+        "\u2661": "hearts",
+        "\u2662": "diamonds",
+        "\u2663": "clubs",
+        "\u2664": "spades",
+        "\u2665": "hearts",
+        "\u2666": "diamonds",
+        "\u2667": "clubs"
     };
-    const BRIDGE_VOID_CHAR = "\u0097";
+    // Representations of a void holding, following the BRIDGE_SUIT_BY_CHAR
+    // pattern: hyphen, the BridgeComposer void byte, en/em dashes, and the
+    // "Ñ" that MacRoman-encoded fonts surface for an em dash.
+    const BRIDGE_VOID_BY_CHAR = {
+        "-": true,
+        "\u0097": true,
+        "\u2013": true,
+        "\u2014": true,
+        "\u00d1": true
+    };
+
+    function isBridgeVoidText(text) {
+        return BRIDGE_VOID_BY_CHAR[text] === true;
+    }
 
     // Typical BridgeComposer NABC sheet: 1200×1260 cells.
     const CELL_W = 1200;
@@ -38,16 +63,14 @@
     const DF_CELL_H = 140;
 
     function normalizeBridgeHolding(raw) {
-        if (!raw || raw === BRIDGE_VOID_CHAR || raw === "-" || raw === "—") {
+        if (!raw || isBridgeVoidText(raw)) {
             return "";
         }
         return String(raw).replace(/10/g, "T");
     }
 
     function isBridgeCardHoldingText(text) {
-        return text === BRIDGE_VOID_CHAR
-            || text === "-"
-            || text === "—"
+        return isBridgeVoidText(text)
             || /^[AKQJT9876543210]+$/.test(text);
     }
 
@@ -117,7 +140,9 @@
     function boardNumberCandidates(inCell, dealer, options) {
         const requireDiamondRow = !!(options && options.requireDiamondRow);
         const northDiamonds = inCell.filter(function (item) {
-            return item.text === "\u00a8"
+            // Accept the WinAnsi glyph and the Unicode diamond a ToUnicode
+            // map may have produced from it.
+            return BRIDGE_SUIT_BY_CHAR[item.text] === "diamonds"
                 && item.x > dealer.x + 250
                 && item.x < dealer.x + 550;
         });
@@ -270,14 +295,17 @@
      * void as "-----") with no WinAnsi suit glyphs.
      */
     function isDeepFinesseHoldingText(text) {
-        if (text === "-----" || text === "-" || text === "—") {
+        if (text === "-----" || isBridgeVoidText(text)) {
             return true;
         }
-        return /^(?:10|[AKQJT98765432])(?: (?:10|[AKQJT98765432]))*$/.test(text);
+        // Space-separated ranks ("A K 9 8") or one contiguous string
+        // ("AK98") beside a suit glyph, as Soloway KO sheets print them.
+        return /^(?:10|[AKQJT98765432])(?: (?:10|[AKQJT98765432]))*$/.test(text)
+            || /^(?:10|[AKQJT98765432])+$/.test(text);
     }
 
     function normalizeDeepFinesseHolding(raw) {
-        if (!raw || raw === "-----" || raw === "-" || raw === "—") {
+        if (!raw || raw === "-----" || isBridgeVoidText(raw)) {
             return "";
         }
         return String(raw).replace(/ /g, "").replace(/10/g, "T");
@@ -294,10 +322,15 @@
 
     function deepFinesseBoardNumber(inCell, dealer) {
         const candidates = inCell.filter(function (item) {
+            // The board number sits just below the dealer line; a Par
+            // score from the board above ("140") can share its column
+            // above the line and must not win.
+            const belowDealer = dealer.y - item.y;
             return /^[1-9]\d*$/.test(item.text)
                 && item.x >= dealer.x + 100
                 && item.x <= dealer.x + 140
-                && Math.abs(item.y - dealer.y) <= 20;
+                && belowDealer >= 0
+                && belowDealer <= 25;
         });
         candidates.sort(function (a, b) {
             return a.x - b.x;
@@ -343,7 +376,7 @@
                 inCell, dealer, 80, 115, 40, 85, boardLabel, "east"
             ),
             south: deepFinesseSeatHoldings(
-                inCell, dealer, 40, 75, 85, 130, boardLabel, "south"
+                inCell, dealer, 40, 75, 80, 130, boardLabel, "south"
             )
         };
         for (const direction of DIRECTIONS) {
@@ -580,7 +613,237 @@
         return boards;
     }
 
+    /**
+     * Seat-label printouts (Soloway / ACBL Live sheets printed to PDF, e.g.
+     * via macOS Quartz) head each diagram with "Board N", label seats with
+     * full names ("North", "East", "South", "West" — the dealer may carry a
+     * star), and draw each suit as a Unicode glyph at the seat label's x
+     * with the holding just to its right. The ten prints as "10" and a void
+     * as an em dash (which MacRoman-encoded fonts surface as "Ñ").
+     */
+    const SEAT_LABEL_BY_TEXT = {
+        North: "north",
+        East: "east",
+        South: "south",
+        West: "west"
+    };
+    // Fonts without a usable ToUnicode leave suit glyphs as one-byte codes.
+    const SEAT_LABEL_SUIT_BY_CHAR = Object.assign(
+        {},
+        BRIDGE_SUIT_BY_CHAR,
+        {
+            "!": "spades",
+            "\"": "hearts",
+            "#": "diamonds",
+            "$": "clubs"
+        }
+    );
+
+    function seatLabelDirection(text) {
+        const cleaned = String(text).trim().replace(/\s*\u2605$/, "");
+        return SEAT_LABEL_BY_TEXT[cleaned] || null;
+    }
+
+    // Seat offsets from the "Board N" heading at the reference (Soloway)
+    // print scale; dy is heading.y - label.y (y decreases down the page).
+    const SEAT_LABEL_REF_OFFSET = {
+        north: { dx: 109, dy: -5 },
+        west: { dx: 0, dy: 80 },
+        east: { dx: 261, dy: 80 },
+        south: { dx: 109, dy: 160 }
+    };
+    const SEAT_LABEL_REF_WEST_EAST_DX = 261;
+    const SEAT_LABEL_REF_NORTH_SOUTH_DY = 165;
+
+    function seatLabelHoldingBesideSuit(items, suitItem, scale) {
+        const parts = [];
+        for (const item of items) {
+            if (item === suitItem) {
+                continue;
+            }
+            if (Math.abs(item.y - suitItem.y) > 3 * scale) {
+                continue;
+            }
+            // Holdings start ~10pt (at reference scale) right of the suit
+            // glyph; the next board's West holding starts ~90pt right of an
+            // East suit, so keep the window well under that to avoid
+            // cross-board contamination.
+            if (item.x <= suitItem.x || item.x >= suitItem.x + 70 * scale) {
+                continue;
+            }
+            const text = String(item.text).trim();
+            if (SEAT_LABEL_SUIT_BY_CHAR[text] || text === "\u2605") {
+                continue;
+            }
+            parts.push(item);
+        }
+        parts.sort(function (a, b) {
+            return a.x - b.x;
+        });
+        const raw = parts.map(function (item) {
+            return item.text;
+        }).join("").replace(/\s+/g, "");
+        if (!raw || isBridgeVoidText(raw)) {
+            return "";
+        }
+        return normalizeBridgeHolding(raw);
+    }
+
+    function parseSeatLabelHandsNearHeading(items, heading, boardLabel) {
+        // Find the nearest candidate label per seat in a generous window,
+        // then derive the print scale from seat spacing (West-East, else
+        // North-South) so every window below can be scale-normalized: the
+        // same layout printed at 2x has doubled offsets throughout.
+        const candidates = {};
+        for (const item of items) {
+            const seat = seatLabelDirection(item.text);
+            if (!seat) {
+                continue;
+            }
+            const dx = item.x - heading.x;
+            const dy = heading.y - item.y;
+            if (dx < -25 || dx > 750 || dy < -25 || dy > 450) {
+                continue;
+            }
+            // An East label left of the heading belongs to the previous
+            // board; at reduced scales it can be nearer than this board's
+            // own East label and would invert the derived seat scale.
+            if (seat === "east" && dx < 0) {
+                continue;
+            }
+            // West/East/South labels sit below their heading, so a label
+            // above it belongs to the board stacked on top; at reduced
+            // scales its South is nearer than this board's own South.
+            if (seat !== "north" && dy < 0) {
+                continue;
+            }
+            const dist = dx * dx + dy * dy;
+            if (!candidates[seat] || dist < candidates[seat].dist) {
+                candidates[seat] = { item: item, dx: dx, dy: dy, dist: dist };
+            }
+        }
+
+        let scale = 1;
+        if (candidates.west && candidates.east) {
+            scale = (candidates.east.item.x - candidates.west.item.x)
+                / SEAT_LABEL_REF_WEST_EAST_DX;
+        } else if (candidates.north && candidates.south) {
+            scale = (candidates.north.item.y - candidates.south.item.y)
+                / SEAT_LABEL_REF_NORTH_SOUTH_DY;
+        }
+        if (!(scale > 0)) {
+            scale = 1;
+        }
+
+        const labels = {};
+        for (const direction of DIRECTIONS) {
+            const candidate = candidates[direction];
+            const ref = SEAT_LABEL_REF_OFFSET[direction];
+            if (
+                !candidate
+                || Math.abs(candidate.dx - ref.dx * scale) > 70 * scale
+                || Math.abs(candidate.dy - ref.dy * scale) > 70 * scale
+            ) {
+                throw new Error(
+                    "board " + boardLabel + ": no " + direction + " seat label"
+                );
+            }
+            labels[direction] = candidate.item;
+        }
+
+        const hands = {};
+        for (const direction of DIRECTIONS) {
+            const label = labels[direction];
+            const holdings = emptySuitHoldings();
+            let rows = 0;
+            for (const item of items) {
+                const suit = SEAT_LABEL_SUIT_BY_CHAR[String(item.text).trim()];
+                if (!suit) {
+                    continue;
+                }
+                if (
+                    Math.abs(item.x - label.x) > Math.max(3, 6 * scale)
+                    || item.y >= label.y
+                    || item.y <= label.y - 90 * scale
+                ) {
+                    continue;
+                }
+                holdings[suit] = seatLabelHoldingBesideSuit(items, item, scale);
+                rows++;
+            }
+            if (rows !== 4) {
+                throw new Error(
+                    "board " + boardLabel + ": " + direction
+                    + " has " + rows + " suit rows (expected 4)"
+                );
+            }
+            let pips = "";
+            for (const suit of SUITS) {
+                pips += holdings[suit];
+            }
+            if (pips.length !== 13) {
+                throw new Error(
+                    "board " + boardLabel + ": " + direction
+                    + " has " + pips.length + " cards after parse (expected 13)"
+                );
+            }
+            hands[direction] = holdings;
+        }
+        return hands;
+    }
+
+    /**
+     * Parse every seat-label board diagram into an ordered list.
+     * @returns {{boardNumber: string, hands: object}[]}
+     */
+    function parseAllSeatLabelHandRecordBoards(items) {
+        const headings = [];
+        for (const item of items) {
+            const match = /^Board\s+(\d+)$/.exec(String(item.text).trim());
+            if (match) {
+                headings.push({
+                    number: match[1],
+                    x: item.x,
+                    y: item.y
+                });
+            }
+        }
+        if (headings.length === 0) {
+            throw new Error("no seat-label board diagrams found in PDF text");
+        }
+
+        const boards = [];
+        const seen = {};
+        for (const heading of headings) {
+            if (seen[heading.number]) {
+                continue;
+            }
+            let hands;
+            try {
+                hands = parseSeatLabelHandsNearHeading(
+                    items, heading, heading.number
+                );
+            } catch (_err) {
+                continue;
+            }
+            seen[heading.number] = true;
+            boards.push({ boardNumber: heading.number, hands: hands });
+        }
+
+        if (boards.length === 0) {
+            throw new Error("no numbered boards found in hand-record PDF");
+        }
+
+        boards.sort(function (a, b) {
+            return Number(a.boardNumber) - Number(b.boardNumber);
+        });
+        return boards;
+    }
+
     function parseAllHandRecordBoards(items) {
+        // Try each known hand-record layout in turn. If none matches —
+        // an unsupported layout or a non-bridge PDF —
+        // loadAllBoardsFromHandRecordPdf surfaces a "could not import" error.
         if (dealerMarkers(items).length > 0) {
             try {
                 return parseAllBridgeComposerBoards(items);
@@ -588,11 +851,15 @@
                 try {
                     return parseAllDeepFinesseBoards(items);
                 } catch (_err2) {
-                    // Fall through to compass layouts (Madeira / MiBO).
+                    // Fall through to compass / seat-label layouts.
                 }
             }
         }
-        return parseAllCompassHandRecordBoards(items);
+        try {
+            return parseAllCompassHandRecordBoards(items);
+        } catch (_err) {
+            return parseAllSeatLabelHandRecordBoards(items);
+        }
     }
 
     function handsToDottedDeal(hands) {
@@ -907,16 +1174,23 @@
     }
 
     function pdfLatin1(bytes) {
-        if (typeof TextDecoder === "function") {
-            try {
-                return new TextDecoder("latin1").decode(bytes);
-            } catch (_err) {
-                // Fall through when the label is unavailable.
-            }
+        // Byte-preserving Latin-1 (byte N -> code point N). Do not use
+        // TextDecoder("latin1"): browsers implement that label as
+        // Windows-1252, remapping 0x80-0x9F (0x80 -> U+20AC), which corrupts
+        // raw PDF font codes before ToUnicode mapping / `& 0xff` can see them.
+        // Chunked because Function#apply spreads the array as arguments:
+        // a whole multi-MB PDF in one call exceeds argument-count limits.
+        const view = bytes instanceof Uint8Array
+            ? bytes
+            : Uint8Array.from(bytes);
+        let out = "";
+        const CHUNK = 0x8000;
+        for (let i = 0; i < view.length; i += CHUNK) {
+            out += String.fromCharCode.apply(
+                null, view.subarray(i, i + CHUNK)
+            );
         }
-        return Array.from(bytes, function (b) {
-            return String.fromCharCode(b);
-        }).join("");
+        return out;
     }
 
     function pdfFontResourceObjectNums(pdfText) {
@@ -1147,6 +1421,34 @@
         return text;
     }
 
+    /**
+     * Decode a literal string body as character codes in the active font.
+     * When that font carries a ToUnicode map (e.g. Quartz suit/star glyphs
+     * drawn as "!"), map the codes through it; otherwise keep the historical
+     * Latin-1 bytes (BridgeComposer WinAnsi suit glyphs have no such map).
+     */
+    function pdfTextFromLiteralBytes(bytes, toUnicode) {
+        const decoded = pdfDecodeLiteral(bytes);
+        const map = toUnicode && toUnicode.map ? toUnicode.map : null;
+        if (!map || Object.keys(map).length === 0) {
+            return decoded;
+        }
+        const codes = [];
+        if (toUnicode.codeByteWidth === 1) {
+            for (let i = 0; i < decoded.length; i++) {
+                codes.push(decoded.charCodeAt(i) & 0xff);
+            }
+        } else {
+            for (let i = 0; i + 1 < decoded.length; i += 2) {
+                codes.push(
+                    ((decoded.charCodeAt(i) & 0xff) << 8)
+                    | (decoded.charCodeAt(i + 1) & 0xff)
+                );
+            }
+        }
+        return pdfMapCodesToText(codes, toUnicode);
+    }
+
     function pdfActiveToUnicode(byFont, fontName) {
         if (!byFont) {
             return { map: Object.create(null), codeByteWidth: 2 };
@@ -1165,6 +1467,30 @@
         return { map: Object.create(null), codeByteWidth: 2 };
     }
 
+    /**
+     * ToUnicode map to apply to literal strings: only the active font's own
+     * map (or the legacy single-map shape, or the sole map when no font is
+     * active). Unlike pdfActiveToUnicode, never borrow another font's map —
+     * BridgeComposer pages carry one subset font with a ToUnicode while the
+     * text fonts have none, and borrowing its map garbles ordinary text.
+     */
+    function pdfLiteralToUnicode(byFont, fontName) {
+        if (!byFont) {
+            return { map: Object.create(null), codeByteWidth: 2 };
+        }
+        if (byFont.map) {
+            return byFont;
+        }
+        if (fontName && byFont[fontName]) {
+            return byFont[fontName];
+        }
+        const names = Object.keys(byFont);
+        if (!fontName && names.length === 1) {
+            return byFont[names[0]];
+        }
+        return { map: Object.create(null), codeByteWidth: 2 };
+    }
+
     function extractPdfTextItemsFromContent(decBytes, toUnicodeByFont) {
         const items = [];
         let x = 0;
@@ -1173,7 +1499,10 @@
         let ctm = [1, 0, 0, 1, 0, 0];
         let activeFont = null;
         let activeToUnicode = pdfActiveToUnicode(toUnicodeByFont, null);
-        // Walk cm / Tm / Td / Tf / Tj / TJ. Latin-1 decode is fine for ASCII ops.
+        // q/Q save and restore the graphics state (CTM and text font), so a
+        // temporary font selection must not leak past Q.
+        const graphicsStateStack = [];
+        // Walk cm / Tm / Td / Tf / Tj / TJ / q / Q. Latin-1 decode is fine for ASCII ops.
         const content = pdfLatin1(decBytes);
         const num = "-?\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?";
         const tokenRe = new RegExp(
@@ -1182,12 +1511,43 @@
             + "|(/[A-Za-z][\\w+\\-]*\\s+" + num + "\\s+Tf)"
             + "|(\\((?:\\\\.|[^\\\\)])*\\)\\s*Tj)"
             + "|(<[0-9A-Fa-f\\s]+>\\s*Tj)"
-            + "|(\\[(?:[^\\]]*)\\]\\s*TJ)",
+            + "|(\\[(?:[^\\]]*)\\]\\s*TJ)"
+            // Comments, names, and bare string operands are tokenized (and
+            // ignored) so a q/Q inside them is not read as an operator.
+            + "|(%[^\\r\\n]*)"
+            + "|(/[A-Za-z][\\w+\\-]*)"
+            + "|(\\((?:\\\\.|[^\\\\)])*\\))"
+            + "|(<[0-9A-Fa-f\\s]+>)"
+            + "|(\\b[qQ]\\b)",
             "g"
         );
         let match;
         while ((match = tokenRe.exec(content)) !== null) {
             const token = match[0];
+            if (
+                token.charAt(0) === "%"
+                || /^\/[A-Za-z][\w+\-]*$/.test(token)
+                || (token.charAt(0) === "(" && !token.endsWith("Tj"))
+                || (token.charAt(0) === "<" && !token.endsWith("Tj"))
+                || (token.charAt(0) === "[" && !token.endsWith("TJ"))
+            ) {
+                continue;
+            }
+            if (token === "q" || token === "Q") {
+                if (token === "q") {
+                    graphicsStateStack.push({
+                        ctm: ctm.slice(),
+                        activeFont: activeFont,
+                        activeToUnicode: activeToUnicode
+                    });
+                } else if (graphicsStateStack.length > 0) {
+                    const saved = graphicsStateStack.pop();
+                    ctm = saved.ctm;
+                    activeFont = saved.activeFont;
+                    activeToUnicode = saved.activeToUnicode;
+                }
+                continue;
+            }
             if (token.endsWith("cm")) {
                 const parts = token.trim().split(/\s+/);
                 ctm = parts.slice(0, 6).map(parseFloat);
@@ -1244,7 +1604,14 @@
                 const litBytes = Uint8Array.from(lit, function (ch) {
                     return ch.charCodeAt(0) & 0xff;
                 });
-                items.push({ x: x, y: y, text: pdfDecodeLiteral(litBytes) });
+                items.push({
+                    x: x,
+                    y: y,
+                    text: pdfTextFromLiteralBytes(
+                        litBytes,
+                        pdfLiteralToUnicode(toUnicodeByFont, activeFont)
+                    )
+                });
                 continue;
             }
             if (token.endsWith("TJ")) {
@@ -1268,7 +1635,10 @@
                     const litBytes = Uint8Array.from(body, function (ch) {
                         return ch.charCodeAt(0) & 0xff;
                     });
-                    text += pdfDecodeLiteral(litBytes);
+                    text += pdfTextFromLiteralBytes(
+                        litBytes,
+                        pdfLiteralToUnicode(toUnicodeByFont, activeFont)
+                    );
                 }
                 items.push({ x: x, y: y, text: text });
             }
@@ -1358,11 +1728,12 @@
                     ? String(error.message)
                     : "";
                 if (
-                    /no (compass|BridgeComposer|Deep Finesse|numbered) board/i
+                    /no (compass|BridgeComposer|Deep Finesse|seat-label|numbered) board/i
                         .test(message)
                 ) {
                     throw new Error(
-                        "no hand-record board diagrams found in PDF"
+                        "could not import this PDF: no hand-record board "
+                        + "diagrams found (unsupported layout)"
                     );
                 }
                 throw error;
@@ -1375,6 +1746,7 @@
     global.parseAllBridgeComposerBoards = parseAllBridgeComposerBoards;
     global.parseAllDeepFinesseBoards = parseAllDeepFinesseBoards;
     global.parseAllCompassHandRecordBoards = parseAllCompassHandRecordBoards;
+    global.parseAllSeatLabelHandRecordBoards = parseAllSeatLabelHandRecordBoards;
     global.parsePdfToUnicodeCMap = parsePdfToUnicodeCMap;
     global.pdfHexToCodePoints = pdfHexToCodePoints;
     global.pdfLatin1 = pdfLatin1;
