@@ -171,7 +171,12 @@
         if (!state || !state.history || !state.history.length) {
             return "";
         }
-        return state.history.map((play) => String(play.key).toUpperCase()).join("");
+        // Uppercase = manual choice; lowercase = automatic follow-up so Undo
+        // can still remove a forced card together with its parent choice.
+        return state.history.map((play) => {
+            const key = String(play.key).toUpperCase();
+            return play.auto ? key.toLowerCase() : key;
+        }).join("");
     }
 
     function playParam(state) {
@@ -332,6 +337,9 @@
         if (!deal) {
             return "Couldn't use the deal in the link.";
         }
+        if (typeof global.clearHandRecordSession === "function") {
+            global.clearHandRecordSession();
+        }
         if (typeof global.fillFormWithTestData === "function") {
             global.fillFormWithTestData([
                 deal.north,
@@ -442,10 +450,12 @@
         if (global.playState) {
             global.playState.autoPlay = false;
         }
-        const cardText = String(cards || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+        const cardText = String(cards || "").replace(/[^A-Za-z0-9]/g, "");
         if (cardText && global.playState) {
             for (let i = 0; i + 1 < cardText.length; i += 2) {
-                const key = cardText.slice(i, i + 2);
+                const raw = cardText.slice(i, i + 2);
+                const key = raw.toUpperCase();
+                const auto = raw !== key;
                 const replay = typeof global.replayPlayState === "function"
                     ? global.replayPlayState(global.playState)
                     : null;
@@ -453,7 +463,7 @@
                 if (!nextSeat || typeof global.appendPlay !== "function") {
                     break;
                 }
-                global.appendPlay(global.playState, nextSeat, key, false);
+                global.appendPlay(global.playState, nextSeat, key, auto);
             }
         }
         if (typeof global.renderPlayUi === "function") {
@@ -471,6 +481,8 @@
         return !!(global.dealSolveQueued || global.dealSolvePending);
     }
 
+    // Returns "empty" | "loaded" | "rejected" so pageLoad can skip the initial
+    // empty-diagram solve when a damaged hash must keep its status message.
     function loadFromUrl(hash) {
         shareUrlLoaded = true;
         const location = global.location || (global.window && global.window.location);
@@ -482,25 +494,24 @@
         if (!rawHash || rawHash === "#") {
             deferredShareUrlHash = null;
             updateUrl();
-            return;
+            return "empty";
         }
 
         const reject = (message) => {
             setStatusMessage(message);
             updateUrl();
+            return "rejected";
         };
 
         const params = new URLSearchParams(rawHash.replace(/^#/, ""));
         const deal = params.get("deal");
         if (params.get("sum") !== urlChecksum(params) || !deal) {
-            reject("This link is damaged or incomplete.");
-            return;
+            return reject("This link is damaged or incomplete.");
         }
 
         const error = fillDealFromPbn(deal);
         if (error) {
-            reject(error);
-            return;
+            return reject(error);
         }
 
         // Validate after fill: duplicated / unequal hands.
@@ -510,8 +521,7 @@
         ) {
             const message = global.inputIsValid(global.collectHands());
             if (message) {
-                reject("Couldn't use the deal in the link: " + message);
-                return;
+                return reject("Couldn't use the deal in the link: " + message);
             }
         }
 
@@ -533,7 +543,7 @@
         if (!dd) {
             setStatusMessage("Loaded deal from link.");
             updateUrl();
-            return;
+            return "loaded";
         }
 
         global.lastDdTableTricks = dd.slice();
@@ -553,6 +563,7 @@
         }
         deferredShareUrlHash = null;
         updateUrl();
+        return "loaded";
     }
 
     function installShareUrlHandlers() {
@@ -566,7 +577,8 @@
                 return;
             }
             if (!location.hash) {
-                updateUrl();
+                // Cancels any deferred link waiting on a busy solve.
+                loadFromUrl("");
                 return;
             }
             if (isShareUrlBusy()) {

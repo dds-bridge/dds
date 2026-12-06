@@ -127,6 +127,12 @@ function fillFormWithTestData(nesw) {
         exitPlay();
     }
     clear_results();
+    // Replacing hands drops the previous deal's share metadata; URL restore
+    // re-applies vul= after fill.
+    clearBoardInfo();
+    if (typeof setShareVulnerability === "function") {
+        setShareVulnerability("None");
+    }
 
     var holdings = [];
 
@@ -979,18 +985,28 @@ function importDealFromText(text) {
         }
         if (entries.length === 1) {
             clearHandRecordSession();
-            const deal = entries[0].deal;
+            const entry = entries[0];
+            const deal = entry.deal;
             fillFormWithTestData([
                 deal.north,
                 deal.east,
                 deal.south,
                 deal.west,
             ]);
+            updateBoardInfo({
+                boardNumber: entry.boardNumber,
+                boardNumberKnown: !!entry.boardNumberKnown,
+                dealer: entry.dealer || null,
+                vulnerability: entry.vulnerability || null,
+            });
             return "";
         }
         handRecordBoards = entries.map(function (entry) {
             return {
                 boardNumber: entry.boardNumber,
+                boardNumberKnown: !!entry.boardNumberKnown,
+                dealer: entry.dealer || null,
+                vulnerability: entry.vulnerability || null,
                 hands: dottedDealToSuitHands(entry.deal),
             };
         });
@@ -1080,6 +1096,20 @@ function showHandRecordBoard(index) {
     handRecordIndex = index;
     const board = handRecordBoards[handRecordIndex];
     fillFormWithTestData(handsToDottedDeal(board.hands));
+    // PDF boards omit the flag but have real numbers; treat missing as known.
+    // Parser sequence fallbacks set boardNumberKnown: false explicitly.
+    const boardNumberKnown = Object.prototype.hasOwnProperty.call(
+        board,
+        "boardNumberKnown"
+    )
+        ? !!board.boardNumberKnown
+        : true;
+    updateBoardInfo({
+        boardNumber: board.boardNumber,
+        boardNumberKnown: boardNumberKnown,
+        dealer: board.dealer || null,
+        vulnerability: board.vulnerability || null,
+    });
     updateHandRecordNav();
     setHandRecordStatus("", false);
 }
@@ -3183,19 +3213,33 @@ function pageLoad() {
     }
     document.addEventListener("selectionchange", handleSuitSelectionChange);
     document.addEventListener("focusout", handleDocumentFocusOut);
-    updateActionButtons();
-    focusNorthSpades();
-    // Programmatic focus may not emit selectionchange; paint the caret so
-    // refresh is ready for typed pips with no extra click.
-    updateHandCardDisplays(collectHands());
 
     if (typeof installShareUrlHandlers === "function") {
         installShareUrlHandlers();
     }
+    // Load any share hash before the first empty-diagram solve so a damaged
+    // link's status is not wiped by clear_results from that worker.
+    let urlOutcome = "empty";
     if (typeof loadFromUrl === "function") {
-        loadFromUrl();
-    } else if (typeof updateUrl === "function") {
-        updateUrl();
+        urlOutcome = loadFromUrl();
     }
+    if (urlOutcome !== "rejected") {
+        updateActionButtons();
+        if (urlOutcome === "empty" && typeof updateUrl === "function") {
+            updateUrl();
+        }
+    } else {
+        const hands = collectHands();
+        updateDeckStatus(hands);
+        updateHandCardCounts(hands);
+        updateResultTableHint(hands);
+        updateResultTableCellLabels(hands);
+        updateContractStatus();
+        updateSavePbnMenuEnablement(hands);
+    }
+    focusNorthSpades();
+    // Programmatic focus may not emit selectionchange; paint the caret so
+    // refresh is ready for typed pips with no extra click.
+    updateHandCardDisplays(collectHands());
 }
 

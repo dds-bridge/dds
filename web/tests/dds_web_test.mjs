@@ -9275,3 +9275,118 @@ test("flushDeferredShareUrl runs after scheduleDealSolve reaches idle", async ()
     ctx.flushDeferredShareUrl();
     assert.equal(ctx.getShareVulnerability(), "Both");
 });
+
+test("fillFormWithTestData resets share vulnerability from a prior link", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    ctx.setShareVulnerability("Both");
+    ctx.fillFormWithTestData(neswFromPbn(PART_SCORE_PBN));
+    assert.equal(ctx.getShareVulnerability(), "None");
+});
+
+test("showHandRecordBoard shows presumed vul for a known Board tag", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    // Board 2 → N-S in the standard cycle.
+    ctx.handRecordBoards = [{
+        boardNumber: "2",
+        boardNumberKnown: true,
+        hands: dottedDealToSuitHandsFromPbn(ctx, PART_SCORE_PBN),
+    }];
+    ctx.showHandRecordBoard(0);
+    assert.match(documentBoardInfo(ctx), /Dealer:\s*East/);
+    assert.match(documentBoardInfo(ctx), /Vul:\s*N-S/);
+});
+
+function dottedDealToSuitHandsFromPbn(ctx, pbn) {
+    const deal = ctx.parseFirstDealFromText(`[Deal "${pbn}"]`);
+    return ctx.dottedDealToSuitHands
+        ? ctx.dottedDealToSuitHands(deal)
+        : {
+            north: Object.fromEntries(["spades","hearts","diamonds","clubs"].map((s,i) => [s, deal.north.split(".")[i] || ""])),
+            east: Object.fromEntries(["spades","hearts","diamonds","clubs"].map((s,i) => [s, deal.east.split(".")[i] || ""])),
+            south: Object.fromEntries(["spades","hearts","diamonds","clubs"].map((s,i) => [s, deal.south.split(".")[i] || ""])),
+            west: Object.fromEntries(["spades","hearts","diamonds","clubs"].map((s,i) => [s, deal.west.split(".")[i] || ""])),
+        };
+}
+
+test("pageLoad with a damaged hash keeps the error after the solve queue settles", async () => {
+    const helper = loadDdsWeb(createMockDocument());
+    const bad = "#deal=N:AK..&sum=nope";
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document, { location: { hash: bad } });
+    ctx.pageLoad();
+    // Allow any empty-diagram solve that was incorrectly queued to finish.
+    await Promise.resolve();
+    await Promise.resolve();
+    if (ctx.solveQueue && typeof ctx.solveQueue.then === "function") {
+        await ctx.solveQueue.catch(() => {});
+    }
+    assert.equal(
+        document.element("result").innerHTML,
+        "This link is damaged or incomplete."
+    );
+});
+
+test("loadFromUrl clears an active hand-record session", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.handRecordBoards = [
+        { boardNumber: "1", hands: { north: { spades: "A" }, east: { hearts: "A" }, south: { diamonds: "A" }, west: { clubs: "A" } } },
+        { boardNumber: "2", hands: { north: { spades: "K" }, east: { hearts: "K" }, south: { diamonds: "K" }, west: { clubs: "K" } } },
+    ];
+    ctx.handRecordIndex = 0;
+    ctx.updateHandRecordNav();
+    assert.equal(document.element("hand-record-nav").hidden, false);
+
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+    assert.equal(ctx.handRecordBoards.length, 0);
+    assert.equal(document.element("hand-record-nav").hidden, true);
+});
+
+test("writeUrl and loadFromUrl preserve auto-play history flags via lowercase cards", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.lastDdTablePbn = PART_SCORE_PBN;
+    ctx.lastDdTableTricks = PART_SCORE_DD_TRICKS.slice();
+    assert.equal(ctx.startPlay("north", "D", 7), true);
+    ctx.appendPlay(ctx.playState, "east", "H2", false);
+    ctx.appendPlay(ctx.playState, "south", "H3", true);
+    ctx.writeUrl();
+    const params = shareParamsFromHash(ctx.location.hash);
+    assert.equal(params.get("cards"), "H2h3");
+
+    ctx.loadFromUrl(ctx.location.hash);
+    assert.equal(ctx.playState.history.length, 2);
+    assert.equal(ctx.playState.history[0].auto, false);
+    assert.equal(ctx.playState.history[1].auto, true);
+});
+
+test("clearing the hash while deferred cancels the waiting link", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.installShareUrlHandlers();
+
+    const next = new URLSearchParams();
+    next.set("deal", PART_SCORE_PBN);
+    next.set("vul", "Both");
+    next.set("sum", ctx.urlChecksum(next));
+    ctx.dealSolveQueued = true;
+    ctx.location.hash = "#" + next.toString();
+    ctx.dispatchWindowEvent("hashchange");
+
+    ctx.location.hash = "";
+    ctx.dispatchWindowEvent("hashchange");
+    ctx.dealSolveQueued = false;
+    ctx.dealSolvePending = false;
+    ctx.flushDeferredShareUrl();
+    assert.equal(ctx.getShareVulnerability(), "None");
+});

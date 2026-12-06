@@ -325,17 +325,17 @@
     function boardNumberFromPrecedingTags(preceding, fallback) {
         const tags = preceding.match(/\[Board\s+"([^"]+)"\s*\]/gi);
         if (!tags || tags.length === 0) {
-            return String(fallback);
+            return { boardNumber: String(fallback), boardNumberKnown: false };
         }
         const last = /\[Board\s+"([^"]+)"\s*\]/i.exec(tags[tags.length - 1]);
         if (!last) {
-            return String(fallback);
+            return { boardNumber: String(fallback), boardNumberKnown: false };
         }
         const raw = last[1].trim();
         if (/^\d+$/.test(raw)) {
-            return String(Number(raw));
+            return { boardNumber: String(Number(raw)), boardNumberKnown: true };
         }
-        return raw;
+        return { boardNumber: raw, boardNumberKnown: true };
     }
 
     function dealIdentityKey(deal) {
@@ -371,11 +371,13 @@
                 continue;
             }
             seen[key] = true;
+            const board = boardNumberFromPrecedingTags(
+                preceding,
+                deals.length + 1
+            );
             deals.push({
-                boardNumber: boardNumberFromPrecedingTags(
-                    preceding,
-                    deals.length + 1
-                ),
+                boardNumber: board.boardNumber,
+                boardNumberKnown: board.boardNumberKnown,
                 deal: deal,
             });
         }
@@ -384,7 +386,7 @@
         }
 
         const deal = parseFirstDealFromText(source);
-        return [{ boardNumber: "1", deal: deal }];
+        return [{ boardNumber: "1", boardNumberKnown: false, deal: deal }];
     }
 
     /**
