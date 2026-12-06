@@ -208,8 +208,13 @@
         const deal = currentDealPbn();
         if (deal) {
             params.set("deal", deal);
-            if (shareVulnerability !== "None") {
-                params.set("vul", shareVulnerability);
+            // Prefer explicit share/hash vul; otherwise the displayed
+            // board-presumed value so imported boards round-trip.
+            const vul = typeof global.getEffectiveVulnerability === "function"
+                ? global.getEffectiveVulnerability()
+                : shareVulnerability;
+            if (vul && vul !== "None") {
+                params.set("vul", vul);
             }
             if (
                 global.lastDdTableTricks &&

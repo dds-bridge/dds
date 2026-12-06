@@ -9390,3 +9390,16 @@ test("clearing the hash while deferred cancels the waiting link", () => {
     ctx.flushDeferredShareUrl();
     assert.equal(ctx.getShareVulnerability(), "None");
 });
+
+test("writeUrl includes presumed board vulnerability when share vul is None", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.setShareVulnerability("None");
+    ctx.updateBoardInfo({ boardNumber: "2", boardNumberKnown: true });
+    assert.match(documentBoardInfo(ctx), /Vul:\s*N-S/);
+    ctx.writeUrl();
+    const params = shareParamsFromHash(ctx.location.hash);
+    assert.equal(params.get("vul"), "N-S");
+});

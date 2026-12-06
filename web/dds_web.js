@@ -82,6 +82,7 @@
             updateBoardInfo
             clearBoardInfo
             refreshShareBoardInfo
+            getEffectiveVulnerability
             */
 
 // It's also useful to pass the code through
@@ -1346,6 +1347,29 @@ function clearBoardInfo() {
     refreshShareBoardInfo();
 }
 
+function getEffectiveVulnerability() {
+    // Explicit share/hash vul wins over board-presumed display.
+    if (typeof getShareVulnerability === "function") {
+        const explicit = getShareVulnerability();
+        if (explicit && explicit !== "None") {
+            return explicit;
+        }
+    }
+    if (!boardInfoMeta) {
+        return "None";
+    }
+    if (boardInfoMeta.vulnerability && boardInfoMeta.vulnerability !== "None") {
+        return boardInfoMeta.vulnerability;
+    }
+    if (boardInfoMeta.boardNumberKnown) {
+        const presumed = dealerVulnerabilityForBoard(boardInfoMeta.boardNumber);
+        if (presumed && presumed.vulnerability) {
+            return presumed.vulnerability;
+        }
+    }
+    return "None";
+}
+
 function refreshShareBoardInfo() {
     const el = document.getElementById("board-info");
     if (!el) {
@@ -1366,21 +1390,9 @@ function refreshShareBoardInfo() {
             lines.push("Dealer: " + dealer);
         }
     }
-    // Explicit share vul wins over board-presumed.
-    let vul = typeof getShareVulnerability === "function"
-        ? getShareVulnerability()
-        : "None";
-    if (vul === "None" && presumed) {
-        vul = presumed.vulnerability || "None";
-    }
+    const vul = getEffectiveVulnerability();
     if (vul && vul !== "None") {
         lines.push("Vul: " + vul);
-    } else if (
-        boardInfoMeta &&
-        boardInfoMeta.vulnerability &&
-        boardInfoMeta.vulnerability !== "None"
-    ) {
-        lines.push("Vul: " + boardInfoMeta.vulnerability);
     }
     if (!lines.length) {
         el.textContent = "";
