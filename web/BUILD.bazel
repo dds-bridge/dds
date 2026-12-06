@@ -140,6 +140,8 @@ py_test(
         "tests/testdata/2611126-11061430.pdf",
         "tests/testdata/s261108s_3.pdf",
         "tests/testdata/madeira_teams_saturday.pdf",
+        "tests/testdata/soloway_knockouts_results.pdf",
+        "tests/testdata/soloway_ko_qf_sets_3_and_4.pdf",
     ],
 )
 

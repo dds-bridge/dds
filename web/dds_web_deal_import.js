@@ -322,61 +322,69 @@
         return parsePbnDealString("N:" + hands.join(" "));
     }
 
-    function boardNumberFromPrecedingTags(preceding, fallback) {
-        const tags = preceding.match(/\[Board\s+"([^"]+)"\s*\]/gi);
-        if (!tags || tags.length === 0) {
-            return { boardNumber: String(fallback), boardNumberKnown: false };
+    function stripPbnComments(text) {
+        // Walk the text so ";" line comments and "{…}" curly comments cannot
+        // nest into each other, and so braces/semicolons inside "quoted"
+        // tag values stay literal.
+        const source = String(text);
+        let out = "";
+        let i = 0;
+        while (i < source.length) {
+            const ch = source.charAt(i);
+            if (ch === ";") {
+                while (
+                    i < source.length
+                    && source.charAt(i) !== "\n"
+                    && source.charAt(i) !== "\r"
+                ) {
+                    i++;
+                }
+                out += " ";
+                continue;
+            }
+            if (ch === "{") {
+                i++;
+                while (i < source.length && source.charAt(i) !== "}") {
+                    i++;
+                }
+                if (i < source.length) {
+                    i++;
+                }
+                out += " ";
+                continue;
+            }
+            if (ch === "\"") {
+                out += ch;
+                i++;
+                while (i < source.length) {
+                    const next = source.charAt(i);
+                    out += next;
+                    i++;
+                    // Consume the escaped char so \" does not end the value.
+                    if (next === "\\" && i < source.length) {
+                        out += source.charAt(i);
+                        i++;
+                        continue;
+                    }
+                    if (next === "\"") {
+                        break;
+                    }
+                }
+                continue;
+            }
+            out += ch;
+            i++;
         }
-        const last = /\[Board\s+"([^"]+)"\s*\]/i.exec(tags[tags.length - 1]);
-        if (!last) {
-            return { boardNumber: String(fallback), boardNumberKnown: false };
-        }
-        const raw = last[1].trim();
-        if (/^\d+$/.test(raw)) {
-            return { boardNumber: String(Number(raw)), boardNumberKnown: true };
-        }
-        return { boardNumber: raw, boardNumberKnown: true };
+        return out;
     }
 
-    const DEALER_FROM_PBN = {
-        N: "North",
-        North: "North",
-        E: "East",
-        East: "East",
-        S: "South",
-        South: "South",
-        W: "West",
-        West: "West",
-    };
-
-    const VULNERABILITY_FROM_PBN = {
-        None: "None",
-        Love: "None",
-        "-": "None",
-        o: "None",
-        O: "None",
-        "N-S": "N-S",
-        NS: "N-S",
-        n: "N-S",
-        N: "N-S",
-        "E-W": "E-W",
-        EW: "E-W",
-        e: "E-W",
-        E: "E-W",
-        Both: "Both",
-        All: "Both",
-        b: "Both",
-        B: "Both",
-        a: "Both",
-        A: "Both",
-    };
-
     function lastPbnTagValue(preceding, tagName) {
+        const cleaned = stripPbnComments(preceding);
         const re = new RegExp(
             "\\[" + tagName + "\\s+\"([^\"]+)\"\\s*\\]",
             "gi"
         );
-        const tags = preceding.match(re);
+        const tags = cleaned.match(re);
         if (!tags || tags.length === 0) {
             return null;
         }
@@ -387,27 +395,29 @@
         return last ? last[1].trim() : null;
     }
 
-    function boardMetaFromPrecedingTags(preceding, fallbackBoardNumber) {
-        const board = boardNumberFromPrecedingTags(preceding, fallbackBoardNumber);
-        const dealerRaw = lastPbnTagValue(preceding, "Dealer");
-        const vulRaw = lastPbnTagValue(preceding, "Vulnerable");
-        let dealer = null;
-        if (dealerRaw != null && dealerRaw !== "") {
-            dealer = DEALER_FROM_PBN[dealerRaw] ||
-                DEALER_FROM_PBN[dealerRaw.toUpperCase()] ||
-                null;
-        }
-        let vulnerability = null;
-        if (vulRaw != null && vulRaw !== "") {
-            if (Object.prototype.hasOwnProperty.call(VULNERABILITY_FROM_PBN, vulRaw)) {
-                vulnerability = VULNERABILITY_FROM_PBN[vulRaw];
-            }
+    /**
+     * Board / dealer / vulnerability from the PBN tags that precede a Deal.
+     * boardNumberKnown is false when Board is absent: the fallback index is
+     * only for multi-deal navigation, not for dealer/vul inference.
+     * Dealer/Vulnerable stay as raw PBN values; display normalizes them.
+     */
+    function boardMetaFromPrecedingTags(preceding, fallback) {
+        const boardRaw = lastPbnTagValue(preceding, "Board");
+        let boardNumber;
+        let boardNumberKnown = false;
+        if (boardRaw != null) {
+            boardNumberKnown = true;
+            boardNumber = /^\d+$/.test(boardRaw)
+                ? String(Number(boardRaw))
+                : boardRaw;
+        } else {
+            boardNumber = String(fallback);
         }
         return {
-            boardNumber: board.boardNumber,
-            boardNumberKnown: board.boardNumberKnown,
-            dealer: dealer,
-            vulnerability: vulnerability,
+            boardNumber: boardNumber,
+            boardNumberKnown: boardNumberKnown,
+            dealer: lastPbnTagValue(preceding, "Dealer"),
+            vulnerability: lastPbnTagValue(preceding, "Vulnerable"),
         };
     }
 
@@ -421,7 +431,7 @@
      * Extract every unique PBN [Deal] from text (first copy wins). When none
      * are present, returns a one-element list from the first LIN / DLM /
      * dtest / sol-style deal.
-     * @returns {{boardNumber:string, deal:{north:string,east:string,south:string,west:string}}[]}
+     * @returns {{boardNumber:string, boardNumberKnown:boolean, dealer:string|null, vulnerability:string|null, deal:object}[]}
      */
     function parseAllDealsFromText(text) {
         const source = String(text == null ? "" : text);
@@ -444,15 +454,15 @@
                 continue;
             }
             seen[key] = true;
-            const board = boardMetaFromPrecedingTags(
+            const meta = boardMetaFromPrecedingTags(
                 preceding,
                 deals.length + 1
             );
             deals.push({
-                boardNumber: board.boardNumber,
-                boardNumberKnown: board.boardNumberKnown,
-                dealer: board.dealer,
-                vulnerability: board.vulnerability,
+                boardNumber: meta.boardNumber,
+                boardNumberKnown: meta.boardNumberKnown,
+                dealer: meta.dealer,
+                vulnerability: meta.vulnerability,
                 deal: deal,
             });
         }

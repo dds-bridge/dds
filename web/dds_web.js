@@ -6,7 +6,7 @@
 
 // Layers (load before this UI file):
 //   web/dds_web_deal_import.js — file-format parsers
-//   web/dds_web_pdf_import.js — BridgeComposer / ACBL hand-record PDFs
+//   web/dds_web_pdf_import.js — hand-record PDFs (BridgeComposer, compass, seat-label)
 //   web/dds_web_core.js — Card / holdings / handsToPbn
 //   web/dds_web_solve.js — WASM queue / DD table / play solves
 //   web/dds_web_play.js — card-by-card play state / trick UI
@@ -80,6 +80,7 @@
             clearHandRecordSession
             invalidateDealFileSelection
             dealerVulnerabilityForBoard
+            resolveBoardInfo
             updateBoardInfo
             clearBoardInfo
             refreshShareBoardInfo
@@ -995,12 +996,7 @@ function importDealFromText(text) {
                 deal.south,
                 deal.west,
             ]);
-            updateBoardInfo({
-                boardNumber: entry.boardNumber,
-                boardNumberKnown: !!entry.boardNumberKnown,
-                dealer: entry.dealer || null,
-                vulnerability: entry.vulnerability || null,
-            });
+            updateBoardInfo(entry);
             return "";
         }
         handRecordBoards = entries.map(function (entry) {
@@ -1084,11 +1080,103 @@ function updateHandRecordNav() {
     updateHandRecordAreaVisibility();
 }
 
+// Duplicate-bridge rotation presumed for imported boards: the dealer
+// cycles North, East, South, West and the vulnerability follows the
+// standard 16-board cycle (board 17 presumes the same as board 1).
+const BOARD_DEALER_CYCLE = ["North", "East", "South", "West"];
+const BOARD_VULNERABILITY_CYCLE = [
+    "None", "N-S", "E-W", "Both",
+    "N-S", "E-W", "Both", "None",
+    "E-W", "Both", "None", "N-S",
+    "Both", "None", "N-S", "E-W",
+];
+
+function dealerVulnerabilityForBoard(boardNumber) {
+    const number = Number(boardNumber);
+    if (!Number.isInteger(number) || number < 1) {
+        return null;
+    }
+    return {
+        dealer: BOARD_DEALER_CYCLE[(number - 1) % 4],
+        vulnerability: BOARD_VULNERABILITY_CYCLE[(number - 1) % 16],
+    };
+}
+
+const DEALER_DISPLAY = {
+    N: "North", North: "North",
+    E: "East", East: "East",
+    S: "South", South: "South",
+    W: "West", West: "West",
+};
+
+const VULNERABILITY_DISPLAY = {
+    None: "None", Love: "None", "-": "None", o: "None", O: "None",
+    "N-S": "N-S", NS: "N-S", n: "N-S", N: "N-S",
+    "E-W": "E-W", EW: "E-W", e: "E-W", E: "E-W",
+    Both: "Both", All: "Both", b: "Both", B: "Both", a: "Both", A: "Both",
+};
+
+function normalizeDealerDisplay(raw) {
+    if (raw == null || raw === "") {
+        return null;
+    }
+    const key = String(raw).trim();
+    return DEALER_DISPLAY[key] || DEALER_DISPLAY[key.toUpperCase()] || null;
+}
+
+function normalizeVulnerabilityDisplay(raw) {
+    if (raw == null || raw === "") {
+        return null;
+    }
+    const key = String(raw).trim();
+    if (Object.prototype.hasOwnProperty.call(VULNERABILITY_DISPLAY, key)) {
+        return VULNERABILITY_DISPLAY[key];
+    }
+    return null;
+}
+
+/**
+ * Resolve dealer/vulnerability for display. Explicit PBN tags win; otherwise
+ * infer from a known board number. Navigation-only indices do not infer.
+ * Unknown values are omitted (and the corner is hidden if both are unknown).
+ * @param {{boardNumber?:string, boardNumberKnown?:boolean, dealer?:string|null, vulnerability?:string|null}|string|null} meta
+ */
+function resolveBoardInfo(meta) {
+    // Legacy callers passed a bare board number string.
+    if (typeof meta === "string" || typeof meta === "number") {
+        meta = { boardNumber: String(meta), boardNumberKnown: true };
+    }
+    if (!meta) {
+        return null;
+    }
+    let dealer = normalizeDealerDisplay(meta.dealer);
+    let vulnerability = normalizeVulnerabilityDisplay(meta.vulnerability);
+    if (
+        (dealer == null || vulnerability == null)
+        && meta.boardNumberKnown
+    ) {
+        const presumed = dealerVulnerabilityForBoard(meta.boardNumber);
+        if (presumed) {
+            if (dealer == null) {
+                dealer = presumed.dealer;
+            }
+            if (vulnerability == null) {
+                vulnerability = presumed.vulnerability;
+            }
+        }
+    }
+    if (dealer == null && vulnerability == null) {
+        return null;
+    }
+    return { dealer: dealer, vulnerability: vulnerability };
+}
+
 function clearHandRecordSession() {
     handRecordBoards = [];
     handRecordIndex = 0;
     updateHandRecordNav();
     setHandRecordStatus("", false);
+    clearBoardInfo();
 }
 
 function showHandRecordBoard(index) {
@@ -1248,7 +1336,17 @@ async function handleDealFileSelected(input) {
             if (!boards) {
                 return;
             }
-            handRecordBoards = boards;
+            // PDF board numbers come from the sheet ("Board N"), so they are
+            // real for dealer/vul inference.
+            handRecordBoards = boards.map(function (board) {
+                return {
+                    boardNumber: board.boardNumber,
+                    boardNumberKnown: true,
+                    dealer: board.dealer || null,
+                    vulnerability: board.vulnerability || null,
+                    hands: board.hands,
+                };
+            });
             handRecordIndex = 0;
             showHandRecordBoard(0);
             if (result) {
@@ -1319,27 +1417,7 @@ function * hand_elements() {
     }
 }
 
-// Explicit vulnerability for shareable URLs / #board-info. Hash vul= wins over
-// any board-presumed value when present.
-const BOARD_DEALER_CYCLE = ["North", "East", "South", "West"];
-const BOARD_VULNERABILITY_CYCLE = [
-    "None", "N-S", "E-W", "Both",
-    "N-S", "E-W", "Both", "None",
-    "E-W", "Both", "None", "N-S",
-    "Both", "None", "N-S", "E-W",
-];
-
-function dealerVulnerabilityForBoard(boardNumber) {
-    const number = Number(boardNumber);
-    if (!Number.isInteger(number) || number < 1) {
-        return null;
-    }
-    return {
-        dealer: BOARD_DEALER_CYCLE[(number - 1) % 4],
-        vulnerability: BOARD_VULNERABILITY_CYCLE[(number - 1) % 16],
-    };
-}
-
+// Shareable URLs keep board metadata here so hash vul= can override display.
 let boardInfoMeta = null;
 
 function updateBoardInfo(meta) {
@@ -1368,7 +1446,8 @@ function getEffectiveVulnerability() {
         Object.prototype.hasOwnProperty.call(boardInfoMeta, "vulnerability") &&
         boardInfoMeta.vulnerability != null
     ) {
-        return boardInfoMeta.vulnerability;
+        return normalizeVulnerabilityDisplay(boardInfoMeta.vulnerability) ||
+            "None";
     }
     if (boardInfoMeta.boardNumberKnown) {
         const presumed = dealerVulnerabilityForBoard(boardInfoMeta.boardNumber);
@@ -1385,22 +1464,20 @@ function refreshShareBoardInfo() {
         return;
     }
     const lines = [];
-    let presumed = null;
-    if (
-        boardInfoMeta &&
-        (boardInfoMeta.boardNumberKnown || boardInfoMeta.dealer ||
-            boardInfoMeta.vulnerability)
-    ) {
-        if (boardInfoMeta.boardNumberKnown) {
-            presumed = dealerVulnerabilityForBoard(boardInfoMeta.boardNumber);
-        }
-        const dealer = boardInfoMeta.dealer || (presumed && presumed.dealer);
-        if (dealer) {
-            lines.push("Dealer: " + dealer);
-        }
+    // Dealer comes from resolveBoardInfo (explicit tag or board-cycle presumption).
+    // Vulnerability uses getEffectiveVulnerability so hash vul= can win.
+    const resolved = resolveBoardInfo(boardInfoMeta);
+    if (resolved && resolved.dealer) {
+        lines.push("Dealer: " + resolved.dealer);
     }
     const vul = getEffectiveVulnerability();
-    if (vul && vul !== "None") {
+    if (resolved) {
+        // Imported/board context: show Vul including None (matches PBN display).
+        if (vul) {
+            lines.push("Vul: " + vul);
+        }
+    } else if (vul && vul !== "None") {
+        // Share-hash-only: keep the corner clean when vulnerability is None.
         lines.push("Vul: " + vul);
     }
     if (!lines.length) {
@@ -1439,6 +1516,9 @@ function rotateClockwise() {
         exitPlay();
     }
     clear_results();
+    // Seat labels in #board-info refer to the imported orientation; after a
+    // clockwise rotation they would name the wrong seats, so clear them.
+    clearBoardInfo();
 
     var hands = [];
 
