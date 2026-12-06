@@ -23,6 +23,7 @@
     global.ddTableRequestId = 0;
     global.ddTableComputingTimer = null;
     global.lastDdTablePbn = null;
+    global.lastDdTableTricks = null;
     global.solveQueue = Promise.resolve();
     global.dealSolveEpoch = 0;
     global.dealSolveQueued = false;
@@ -132,6 +133,10 @@
                 dealSolveQueued = false;
                 if (restart) {
                     void global.scheduleDealSolve();
+                } else if (typeof global.flushDeferredShareUrl === "function") {
+                    // Idle only: a mid-solve flush sees dealSolveQueued still true
+                    // and no-ops, leaving the waiting link unloaded.
+                    global.flushDeferredShareUrl();
                 }
             }
         });
@@ -406,7 +411,11 @@
 
         global.clearDdTableComputingTimer();
         lastDdTablePbn = null;
+        lastDdTableTricks = null;
         result.innerHTML = "";
+        if (result.classList) {
+            result.classList.remove("share-url-status-error");
+        }
 
         for (var row = 1; row <= 4; row++) {
             for (var column = 1; column <= 5; column++) {
@@ -418,6 +427,9 @@
         if (typeof global.updateResultTableHint === "function" &&
                 typeof global.collectHands === "function") {
             global.updateResultTableHint(global.collectHands());
+        }
+        if (typeof global.updateUrl === "function") {
+            global.updateUrl();
         }
     }
 
@@ -516,6 +528,7 @@
         if (!global.allHandsHaveEqualCardCounts(hands)) {
             if (requestId === ddTableRequestId) {
                 lastDdTablePbn = null;
+                lastDdTableTricks = null;
                 global.clear_results();
             }
             return;
@@ -526,6 +539,7 @@
         if (error_message.length) {
             if (requestId === ddTableRequestId) {
                 lastDdTablePbn = null;
+                lastDdTableTricks = null;
                 global.clear_results();
                 if (result) {
                     result.innerHTML = error_message;
@@ -611,6 +625,7 @@
 
                 if (rc !== 1) {
                     lastDdTablePbn = null;
+                    lastDdTableTricks = null;
                     if (result) {
                         result.innerHTML = "DDS error (code " + rc + ").";
                     }
@@ -621,14 +636,22 @@
                 const seatOnLead = typeof global.dealIsPartial === "function" &&
                     global.dealIsPartial(hands);
 
+                // Snapshot in WASM res_table order: S,H,D,C,N × N,E,S,W.
+                const ddTricks = [];
+                for (var strainIndex = 0; strainIndex < 5; strainIndex++) {
+                    for (var seatIndex = 0; seatIndex < 4; seatIndex++) {
+                        ddTricks.push(module.getValue(
+                            outPtr + (strainIndex * 4 + seatIndex) * 4,
+                            "i32"
+                        ));
+                    }
+                }
+
                 for (var column = 1; column <= 5; column++) {
                     const denomination = DENOMINATIONS[column - 1];
                     const strain = DENOM_TO_STRAIN[denomination];
                     const declarerTricksForStrain = [0, 1, 2, 3].map(
-                        (seat) => module.getValue(
-                            outPtr + (strain * 4 + seat) * 4,
-                            "i32"
-                        )
+                        (seat) => ddTricks[strain * 4 + seat]
                     );
 
                     for (var row = 1; row <= 4; row++) {
@@ -644,6 +667,7 @@
                 }
 
                 lastDdTablePbn = pbn;
+                lastDdTableTricks = ddTricks;
 
                 if (typeof global.updateResultTableHint === "function") {
                     global.updateResultTableHint(hands);
@@ -651,6 +675,9 @@
 
                 if (result) {
                     result.innerHTML = global.formatSolveTimeMs(elapsedMs);
+                }
+                if (typeof global.updateUrl === "function") {
+                    global.updateUrl();
                 }
             } finally {
                 module._free(outPtr);
@@ -661,6 +688,7 @@
             }
 
             lastDdTablePbn = null;
+            lastDdTableTricks = null;
             global.clear_results();
             if (result) {
                 result.innerHTML = err instanceof Error

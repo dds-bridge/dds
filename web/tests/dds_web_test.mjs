@@ -198,6 +198,18 @@ function createMockDocument(initialValues = {}) {
     makeElement("board-info");
     makeElement("edit-hands");
     makeElement("result-table-hint");
+    const boardInfo = makeElement("board-info");
+    boardInfo.hidden = true;
+    boardInfo._textContent = "";
+    Object.defineProperty(boardInfo, "textContent", {
+        get() {
+            return this._textContent || "";
+        },
+        set(value) {
+            this._textContent = String(value == null ? "" : value);
+        },
+        configurable: true,
+    });
     makeElement("hand-record").hidden = true;
     makeElement("hand-record-nav");
     makeElement("hand-record-prev");
@@ -449,13 +461,58 @@ function runDdsWebScripts(context) {
         { filename: "dds_web_sample_deals.js" }
     );
     runInContext(
+        readFileSync(
+            findWebJsPath("dds_web_share_url.js", "DDS_WEB_SHARE_URL_JS"),
+            "utf8"
+        ),
+        context,
+        { filename: "dds_web_share_url.js" }
+    );
+    runInContext(
         readFileSync(findWebJsPath("dds_web.js", "DDS_WEB_JS"), "utf8"),
         context,
         { filename: "dds_web.js" }
     );
 }
 
+/** Mock location + history for shareable URL hash tests. */
+function createShareUrlLocation(hash = "") {
+    const location = {
+        hash: hash || "",
+        pathname: "/dds_web.html",
+        search: "",
+        protocol: "http:",
+    };
+    const replaceStateCalls = [];
+    const history = {
+        replaceState(_state, _title, url) {
+            replaceStateCalls.push(url);
+            const next = String(url == null ? "" : url);
+            if (next.startsWith("#")) {
+                location.hash = next;
+            } else if (next === "" || next.startsWith("/")) {
+                location.hash = "";
+            } else {
+                location.hash = "";
+            }
+        },
+    };
+    return { location, history, replaceStateCalls };
+}
+
 function loadDdsWeb(document, extras = {}) {
+    const initialHash =
+        extras.location && extras.location.hash != null
+            ? extras.location.hash
+            : "";
+    const shareLoc = createShareUrlLocation(initialHash);
+    if (extras.location) {
+        Object.assign(shareLoc.location, extras.location);
+        // Keep the mutable mock object history.replaceState updates.
+        shareLoc.location.hash = extras.location.hash || shareLoc.location.hash;
+    }
+    const windowListeners = new Map();
+    const { location: _ignoredLocation, history: _ignoredHistory, window: extraWindow, ...restExtras } = extras;
     const sandbox = {
         document,
         console,
@@ -463,6 +520,7 @@ function loadDdsWeb(document, extras = {}) {
         Error,
         setTimeout,
         clearTimeout,
+        URLSearchParams,
         requestAnimationFrame(cb) {
             return setTimeout(cb, 0);
         },
@@ -471,14 +529,29 @@ function loadDdsWeb(document, extras = {}) {
                 return 0;
             },
         },
+        location: shareLoc.location,
+        history: shareLoc.history,
         window: {
-            addEventListener() {},
+            location: shareLoc.location,
+            history: shareLoc.history,
+            addEventListener(type, listener) {
+                const list = windowListeners.get(type) ?? [];
+                list.push(listener);
+                windowListeners.set(type, list);
+            },
+            dispatchEvent(type, event) {
+                for (const listener of windowListeners.get(type) ?? []) {
+                    listener(event || {});
+                }
+            },
+            ...(extraWindow || {}),
         },
-        ...extras,
+        ...restExtras,
     };
-    if (!sandbox.window) {
-        sandbox.window = { addEventListener() {} };
-    }
+    sandbox.replaceStateCalls = shareLoc.replaceStateCalls;
+    sandbox.dispatchWindowEvent = (type, event) => {
+        sandbox.window.dispatchEvent(type, event);
+    };
     const context = createContext(sandbox);
     runDdsWebScripts(context);
     // Existing tests expect hand edits to schedule immediately; debounce is
@@ -8763,6 +8836,31 @@ test("rotateClockwise clears dealer and vulnerability labels", () => {
     assert.equal(document.element("board-info").textContent, "");
 });
 
+test("rotateClockwise clears shareVulnerability from a prior hash vul", () => {
+    // Opening with vul=N-S then rotating must not keep that partnership
+    // label on the diagram or in the rewritten share URL.
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document, {
+        scheduleDealSolve() {
+            return Promise.resolve();
+        },
+    });
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.setShareVulnerability("N-S");
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).get("vul"), "N-S");
+    assert.match(documentBoardInfo(ctx), /Vul:\s*N-S/);
+
+    ctx.rotateClockwise();
+
+    assert.equal(ctx.getShareVulnerability(), "None");
+    assert.equal(ctx.getEffectiveVulnerability(), "None");
+    assert.doesNotMatch(documentBoardInfo(ctx), /Vul:/);
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).has("vul"), false);
+});
+
 test("importDealFromText does not presume dealer/vul from untitled multi-deal indices", () => {
     const document = createMockDocument();
     const ctx = loadDdsWeb(document, {
@@ -9204,6 +9302,747 @@ test("loadAllBoardsFromHandRecordPdf loads Deep Finesse regional PDF", async () 
     assert.equal(boards[0].hands.south.hearts, "KQT2");
     assert.equal(boards[0].hands.south.diamonds, "J");
     assert.equal(boards[0].hands.south.clubs, "J76");
+});
+
+// ---------------------------------------------------------------------------
+// Shareable URL hash (macroxue-style): encode / checksum / load / write
+// ---------------------------------------------------------------------------
+
+/** DDS res_table order: strains S,H,D,C,N × seats N,E,S,W for part_score. */
+const PART_SCORE_DD_TRICKS = [
+    8, 5, 7, 5, 6, 6, 6, 7, 7, 6, 7, 6, 9, 4, 8, 4, 7, 6, 6, 6,
+];
+const PART_SCORE_DD_HEX = "85756667767694847666";
+
+function flushTimers(ctx, ms = 1000) {
+    // Advance fake time by running pending timers; Node setTimeout is real.
+    // Share-URL debounce uses the sandbox setTimeout; tests pass a 0ms debounce
+    // via setShareUrlDebounceMs(0) when they want immediate writes.
+    if (typeof ctx.setShareUrlDebounceMs === "function") {
+        ctx.setShareUrlDebounceMs(0);
+    }
+}
+
+function shareParamsFromHash(hash) {
+    return new URLSearchParams(String(hash || "").replace(/^#/, ""));
+}
+
+test("encodeDd / decodeDd round-trip PART_SCORE_TABLE in S,H,D,C,N × N,E,S,W order", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    assert.equal(typeof ctx.encodeDd, "function");
+    assert.equal(typeof ctx.decodeDd, "function");
+    assert.equal(ctx.encodeDd(PART_SCORE_DD_TRICKS), PART_SCORE_DD_HEX);
+    // Array.from: decodeDd runs in the VM realm; deepEqual rejects cross-realm arrays.
+    assert.deepEqual(
+        Array.from(ctx.decodeDd(PART_SCORE_DD_HEX, 13)),
+        PART_SCORE_DD_TRICKS
+    );
+});
+
+test("decodeDd rejects wrong length, non-hex, and too many tricks", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    assert.equal(ctx.decodeDd("8575", 13), null);
+    assert.equal(ctx.decodeDd("8575666776769484766z", 13), null);
+    assert.equal(ctx.decodeDd(PART_SCORE_DD_HEX, 6), null);
+    assert.deepEqual(
+        Array.from(ctx.decodeDd("dddddddddddddddddddd", 13)),
+        Array(20).fill(13)
+    );
+});
+
+test("urlChecksum ignores sum and survives re-encoding of : and spaces", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    assert.equal(typeof ctx.urlChecksum, "function");
+    const sum = (query) => ctx.urlChecksum(new URLSearchParams(query));
+    assert.equal(sum("deal=N%3AAK..&vul=N-S"), sum("deal=N:AK..&vul=N-S&sum=whatever"));
+    assert.equal(sum("deal=N:AK..+Q"), sum("deal=N:AK..%20Q"));
+    assert.notEqual(sum("deal=N:AK.."), sum("deal=N:AQ.."));
+    assert.match(sum("deal=x"), /^[0-9a-z]{1,7}$/);
+});
+
+test("writeUrl emits deal, vul, dd, play, cards, sum in that order", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.setShareVulnerability("N-S");
+    ctx.lastDdTablePbn = PART_SCORE_PBN;
+    ctx.lastDdTableTricks = PART_SCORE_DD_TRICKS.slice();
+    assert.equal(ctx.startPlay("north", "D", 7), true);
+    ctx.appendPlay(ctx.playState, "east", "H2", false);
+    ctx.writeUrl();
+
+    const params = shareParamsFromHash(ctx.location.hash);
+    assert.deepEqual(
+        [...params.keys()],
+        ["deal", "vul", "dd", "play", "cards", "sum"]
+    );
+    assert.equal(params.get("deal"), PART_SCORE_PBN);
+    assert.equal(params.get("vul"), "N-S");
+    assert.equal(params.get("dd"), PART_SCORE_DD_HEX);
+    assert.equal(params.get("play"), "DN");
+    assert.equal(params.get("cards"), "H2");
+    assert.equal(params.get("sum"), ctx.urlChecksum(params));
+});
+
+test("writeUrl omits vul when None and omits dd when it is for another deal", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.setShareVulnerability("None");
+    ctx.lastDdTablePbn = "N:.... .... .... ....";
+    ctx.lastDdTableTricks = PART_SCORE_DD_TRICKS.slice();
+    ctx.writeUrl();
+    const params = shareParamsFromHash(ctx.location.hash);
+    assert.equal(params.get("deal"), PART_SCORE_PBN);
+    assert.equal(params.has("vul"), false);
+    assert.equal(params.has("dd"), false);
+    assert.equal(params.get("sum"), ctx.urlChecksum(params));
+});
+
+test("writeUrl clears the hash when the deal is incomplete", () => {
+    const document = createMockDocument(THREE_HANDS_PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.location.hash = "#deal=stale";
+    ctx.writeUrl();
+    assert.equal(ctx.location.hash, "");
+});
+
+test("loadFromUrl fills the diagram and vulnerability from a deal-only link", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("vul", "E-W");
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+
+    assert.equal(ctx.handsToPbn(ctx.collectHands()), PART_SCORE_PBN);
+    assert.equal(ctx.getShareVulnerability(), "E-W");
+    assert.match(documentBoardInfo(ctx), /Vul:\s*E-W/);
+    assert.equal(ctx.document.element("result").innerHTML, "Loaded deal from link.");
+});
+
+function documentBoardInfo(ctx) {
+    const el = ctx.document.getElementById("board-info");
+    return el ? String(el.textContent || "") : "";
+}
+
+test("loadFromUrl paints the DD table and resumes play from play+cards", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dd", PART_SCORE_DD_HEX);
+    params.set("play", "DN");
+    params.set("cards", "H2");
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+
+    assert.equal(ctx.handsToPbn(ctx.collectHands()), PART_SCORE_PBN);
+    assert.equal(ctx.lastDdTablePbn, PART_SCORE_PBN);
+    assert.deepEqual(
+        Array.from(ctx.lastDdTableTricks),
+        PART_SCORE_DD_TRICKS
+    );
+    // Table cell North / diamonds (row 1, col 2) is strain D seat N = index 8 → 7.
+    assert.equal(ctx.document.getElementById("result-table").rows[1].cells[2].innerHTML, "7");
+    assert.ok(ctx.playState);
+    assert.equal(ctx.playState.declarer, "north");
+    assert.equal(ctx.playState.denomination, "D");
+    assert.equal(ctx.playState.history.map((p) => p.key).join(""), "H2");
+});
+
+test("loadFromUrl rejects damaged links and leaves the page unchanged", () => {
+    const document = createMockDocument(THREE_HANDS_PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    const good = new URLSearchParams();
+    good.set("deal", PART_SCORE_PBN);
+    good.set("vul", "N-S");
+    good.set("dd", PART_SCORE_DD_HEX);
+    good.set("sum", ctx.urlChecksum(good));
+    const goodHash = "#" + good.toString();
+    const damaged = [
+        goodHash.replace("AK976", "AK975"),
+        goodHash.replace(/&dd=[0-9a-f]+/, ""),
+        goodHash.replace(/&sum=[0-9a-z]+$/i, ""),
+    ];
+    for (const hash of damaged) {
+        const before = ctx.handsToPbn(ctx.collectHands());
+        ctx.loadFromUrl(hash);
+        assert.equal(
+            ctx.document.element("result").innerHTML,
+            "This link is damaged or incomplete."
+        );
+        assert.equal(ctx.handsToPbn(ctx.collectHands()), before);
+    }
+});
+
+test("pageLoad with a hash fills the diagram from the share link", () => {
+    const params = new URLSearchParams();
+    // Checksum must be computed with the same algorithm; bootstrap a helper ctx.
+    const helper = loadDdsWeb(createMockDocument());
+    params.set("deal", PART_SCORE_PBN);
+    params.set("vul", "Both");
+    params.set("sum", helper.urlChecksum(params));
+
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document, {
+        location: { hash: "#" + params.toString() },
+    });
+    ctx.pageLoad();
+    assert.equal(ctx.handsToPbn(ctx.collectHands()), PART_SCORE_PBN);
+    assert.equal(ctx.getShareVulnerability(), "Both");
+});
+
+test("hash vul wins over board-presumed vulnerability in board-info", () => {
+    const ctx = loadDdsWeb(createMockDocument(PART_SCORE_PBN));
+    // Board 1 presumes vul None; an explicit hash/share vul must win.
+    if (typeof ctx.updateBoardInfo === "function") {
+        ctx.updateBoardInfo({ boardNumber: "1", boardNumberKnown: true });
+    }
+    ctx.setShareVulnerability("Both");
+    assert.equal(ctx.getShareVulnerability(), "Both");
+    assert.match(documentBoardInfo(ctx), /Vul:\s*Both/);
+});
+
+test("updateUrl is debounced and skipped before shareUrlLoaded", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const timers = [];
+    const ctx = loadDdsWeb(document, {
+        setTimeout(fn, ms) {
+            const id = timers.length + 1;
+            timers.push({ id, fn, ms });
+            return id;
+        },
+        clearTimeout(id) {
+            const idx = timers.findIndex((t) => t.id === id);
+            if (idx >= 0) {
+                timers.splice(idx, 1);
+            }
+        },
+    });
+    ctx.setShareUrlDebounceMs(200);
+    ctx.updateUrl();
+    assert.equal(ctx.replaceStateCalls.length, 0);
+    assert.equal(timers.length, 0, "no timer before shareUrlLoaded");
+
+    ctx.shareUrlLoaded = true;
+    ctx.updateUrl();
+    ctx.updateUrl();
+    assert.equal(timers.length, 1);
+    assert.equal(ctx.replaceStateCalls.length, 0);
+    timers[0].fn();
+    assert.equal(ctx.replaceStateCalls.length, 1);
+    assert.match(ctx.location.hash, /deal=/);
+});
+
+test("paintDdTableFromTricks shows leader-side tricks for a partial deal", () => {
+    // Raw DDS snapshot stays declarer-side; cells must match refreshDdTable.
+    const document = createMockDocument(THREE_HANDS_PART_SCORE_PBN);
+    // Give each hand 5 cards so the deal is a valid partial (equal lengths).
+    document.setValue("north_spades", "AKQJT");
+    document.setValue("east_hearts", "AKQJT");
+    document.setValue("south_diamonds", "AKQJT");
+    document.setValue("west_clubs", "AKQJT");
+    for (const direction of DIRECTIONS) {
+        for (const suit of SUITS) {
+            const id = `${direction}_${suit}`;
+            if (!["north_spades", "east_hearts", "south_diamonds", "west_clubs"].includes(id)) {
+                document.setValue(id, "");
+            }
+        }
+    }
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    // Strain S declarer tricks N,E,S,W = 4,2,3,2 → North-on-lead display = 5-2 = 3.
+    const tricks = [
+        4, 2, 3, 2, // S
+        0, 0, 0, 0, // H
+        0, 0, 0, 0, // D
+        0, 0, 0, 0, // C
+        0, 0, 0, 0, // N
+    ];
+    assert.equal(ctx.dealIsPartial(ctx.collectHands()), true);
+    ctx.paintDdTableFromTricks(tricks);
+    assert.equal(
+        document.getElementById("result-table").rows[1].cells[4].innerHTML,
+        "3"
+    );
+});
+
+test("loadFromUrl partial play uses leadSeat and leader-side target", () => {
+    const document = createMockDocument();
+    document.setValue("north_spades", "AKQJT");
+    document.setValue("east_hearts", "AKQJT");
+    document.setValue("south_diamonds", "AKQJT");
+    document.setValue("west_clubs", "AKQJT");
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    const deal = ctx.handsToPbn(ctx.collectHands());
+    const tricks = [
+        4, 2, 3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    const params = new URLSearchParams();
+    params.set("deal", deal);
+    params.set("dd", ctx.encodeDd(tricks));
+    params.set("play", "SN"); // North on lead in spades
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+
+    assert.equal(ctx.playState.leadSeat, "north");
+    assert.equal(ctx.playState.targetTricks, 3); // leader-side, not raw 4
+    assert.equal(ctx.playState.absoluteSideTricks, true);
+});
+
+test("loadFromUrl disables autoPlay when restoring a play position", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dd", PART_SCORE_DD_HEX);
+    params.set("play", "DN");
+    params.set("cards", "H2");
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+    assert.equal(ctx.playState.autoPlay, false);
+
+    // Empty cards (Undo-to-start position) must also keep autoplay off.
+    const opening = new URLSearchParams();
+    opening.set("deal", PART_SCORE_PBN);
+    opening.set("dd", PART_SCORE_DD_HEX);
+    opening.set("play", "DN");
+    opening.set("sum", ctx.urlChecksum(opening));
+    ctx.loadFromUrl("#" + opening.toString());
+    assert.equal(ctx.playState.autoPlay, false);
+});
+
+test("loadFromUrl restores selected contract cell and status for play links", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dd", PART_SCORE_DD_HEX);
+    params.set("play", "DN");
+    params.set("cards", "H2");
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+
+    // Property checks: selectedContractState is a VM-realm object.
+    assert.equal(ctx.selectedContractState.direction, "north");
+    assert.equal(ctx.selectedContractState.denomination, "D");
+    const cell = ctx.document.getElementById("result-table").rows[1].cells[2];
+    assert.equal(cell.classList.contains("result-cell-selected"), true);
+    assert.equal(ctx.document.element("contract-status").hidden, false);
+});
+
+test("flushDeferredShareUrl runs after scheduleDealSolve reaches idle", async () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.installShareUrlHandlers();
+
+    const next = new URLSearchParams();
+    next.set("deal", PART_SCORE_PBN);
+    next.set("vul", "Both");
+    next.set("sum", ctx.urlChecksum(next));
+    const nextHash = "#" + next.toString();
+
+    // Simulate hashchange while a solve worker is queued.
+    ctx.dealSolveQueued = true;
+    ctx.location.hash = nextHash;
+    ctx.dispatchWindowEvent("hashchange");
+    assert.equal(ctx.getShareVulnerability(), "None");
+
+    // Idle transition (as scheduleDealSolve finally does).
+    ctx.dealSolveQueued = false;
+    ctx.dealSolvePending = false;
+    ctx.flushDeferredShareUrl();
+    assert.equal(ctx.getShareVulnerability(), "Both");
+});
+
+test("fillFormWithTestData resets share vulnerability from a prior link", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    ctx.setShareVulnerability("Both");
+    ctx.fillFormWithTestData(neswFromPbn(PART_SCORE_PBN));
+    assert.equal(ctx.getShareVulnerability(), "None");
+});
+
+test("showHandRecordBoard shows presumed vul for a known Board tag", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    // Board 2 → N-S in the standard cycle.
+    ctx.handRecordBoards = [{
+        boardNumber: "2",
+        boardNumberKnown: true,
+        hands: dottedDealToSuitHandsFromPbn(ctx, PART_SCORE_PBN),
+    }];
+    ctx.showHandRecordBoard(0);
+    assert.match(documentBoardInfo(ctx), /Dealer:\s*East/);
+    assert.match(documentBoardInfo(ctx), /Vul:\s*N-S/);
+});
+
+function dottedDealToSuitHandsFromPbn(ctx, pbn) {
+    const deal = ctx.parseFirstDealFromText(`[Deal "${pbn}"]`);
+    return ctx.dottedDealToSuitHands
+        ? ctx.dottedDealToSuitHands(deal)
+        : {
+            north: Object.fromEntries(["spades","hearts","diamonds","clubs"].map((s,i) => [s, deal.north.split(".")[i] || ""])),
+            east: Object.fromEntries(["spades","hearts","diamonds","clubs"].map((s,i) => [s, deal.east.split(".")[i] || ""])),
+            south: Object.fromEntries(["spades","hearts","diamonds","clubs"].map((s,i) => [s, deal.south.split(".")[i] || ""])),
+            west: Object.fromEntries(["spades","hearts","diamonds","clubs"].map((s,i) => [s, deal.west.split(".")[i] || ""])),
+        };
+}
+
+test("pageLoad with a damaged hash keeps the error after the solve queue settles", async () => {
+    const helper = loadDdsWeb(createMockDocument());
+    const bad = "#deal=N:AK..&sum=nope";
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document, { location: { hash: bad } });
+    ctx.pageLoad();
+    // Allow any empty-diagram solve that was incorrectly queued to finish.
+    await Promise.resolve();
+    await Promise.resolve();
+    if (ctx.solveQueue && typeof ctx.solveQueue.then === "function") {
+        await ctx.solveQueue.catch(() => {});
+    }
+    assert.equal(
+        document.element("result").innerHTML,
+        "This link is damaged or incomplete."
+    );
+});
+
+test("loadFromUrl clears an active hand-record session", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.handRecordBoards = [
+        { boardNumber: "1", hands: { north: { spades: "A" }, east: { hearts: "A" }, south: { diamonds: "A" }, west: { clubs: "A" } } },
+        { boardNumber: "2", hands: { north: { spades: "K" }, east: { hearts: "K" }, south: { diamonds: "K" }, west: { clubs: "K" } } },
+    ];
+    ctx.handRecordIndex = 0;
+    ctx.updateHandRecordNav();
+    assert.equal(document.element("hand-record-nav").hidden, false);
+
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+    assert.equal(ctx.handRecordBoards.length, 0);
+    assert.equal(document.element("hand-record-nav").hidden, true);
+});
+
+test("writeUrl and loadFromUrl preserve auto-play history flags via lowercase cards", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.lastDdTablePbn = PART_SCORE_PBN;
+    ctx.lastDdTableTricks = PART_SCORE_DD_TRICKS.slice();
+    assert.equal(ctx.startPlay("north", "D", 7), true);
+    // East leads H2; South is void in hearts so any owned card is legal.
+    ctx.appendPlay(ctx.playState, "east", "H2", false);
+    ctx.appendPlay(ctx.playState, "south", "S9", true);
+    ctx.writeUrl();
+    const params = shareParamsFromHash(ctx.location.hash);
+    assert.equal(params.get("cards"), "H2s9");
+
+    ctx.loadFromUrl(ctx.location.hash);
+    assert.equal(ctx.playState.history.length, 2);
+    assert.equal(ctx.playState.history[0].auto, false);
+    assert.equal(ctx.playState.history[1].auto, true);
+});
+
+test("clearing the hash while deferred cancels the waiting link", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.installShareUrlHandlers();
+
+    const next = new URLSearchParams();
+    next.set("deal", PART_SCORE_PBN);
+    next.set("vul", "Both");
+    next.set("sum", ctx.urlChecksum(next));
+    ctx.dealSolveQueued = true;
+    ctx.location.hash = "#" + next.toString();
+    ctx.dispatchWindowEvent("hashchange");
+
+    ctx.location.hash = "";
+    ctx.dispatchWindowEvent("hashchange");
+    ctx.dealSolveQueued = false;
+    ctx.dealSolvePending = false;
+    ctx.flushDeferredShareUrl();
+    assert.equal(ctx.getShareVulnerability(), "None");
+});
+
+test("writeUrl includes presumed board vulnerability when share vul is None", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.setShareVulnerability("None");
+    ctx.updateBoardInfo({ boardNumber: "2", boardNumberKnown: true });
+    assert.match(documentBoardInfo(ctx), /Vul:\s*N-S/);
+    ctx.writeUrl();
+    const params = shareParamsFromHash(ctx.location.hash);
+    assert.equal(params.get("vul"), "N-S");
+});
+
+test("parseAllDealsFromText honors Dealer and Vulnerable tags", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    const text = [
+        `[Board "1"]`,
+        `[Dealer "S"]`,
+        `[Vulnerable "All"]`,
+        `[Deal "${PART_SCORE_PBN}"]`,
+    ].join("\n");
+    const deals = ctx.parseAllDealsFromText(text);
+    // Raw PBN values; display layer normalizes S→South and All→Both.
+    assert.equal(deals[0].dealer, "S");
+    assert.equal(deals[0].vulnerability, "All");
+});
+
+test("import with explicit Vulnerable All shows Both and writes vul=Both", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    const text = [
+        `[Board "1"]`,
+        `[Vulnerable "All"]`,
+        `[Deal "${PART_SCORE_PBN}"]`,
+    ].join("\n");
+    assert.equal(ctx.importDealFromText(text), "");
+    assert.match(documentBoardInfo(ctx), /Vul:\s*Both/);
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).get("vul"), "Both");
+});
+
+test("explicit Vulnerable None is not replaced by board-cycle presumed vul", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    // Board 2 cycle would be N-S; explicit None must win and omit vul=.
+    ctx.updateBoardInfo({
+        boardNumber: "2",
+        boardNumberKnown: true,
+        vulnerability: "None",
+    });
+    assert.equal(ctx.getEffectiveVulnerability(), "None");
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).has("vul"), false);
+});
+
+test("loadFromUrl rejects illegal card ownership in play history", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    // DN: East leads. SA belongs to North, so East cannot play it.
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dd", PART_SCORE_DD_HEX);
+    params.set("play", "DN");
+    params.set("cards", "SA");
+    params.set("sum", ctx.urlChecksum(params));
+    assert.equal(ctx.loadFromUrl("#" + params.toString()), "rejected");
+    assert.equal(
+        ctx.document.element("result").innerHTML,
+        "This link is damaged or incomplete."
+    );
+    assert.equal(ctx.playState, null);
+});
+
+test("loadFromUrl supersedes an in-flight file import", async () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    let releaseSlow;
+    const slowText = new Promise((resolve) => {
+        releaseSlow = resolve;
+    });
+    const slowFile = { text: async () => slowText };
+    const input = { files: [slowFile] };
+    const pending = ctx.handleDealFileSelected(input);
+
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("sum", ctx.urlChecksum(params));
+    assert.equal(ctx.loadFromUrl("#" + params.toString()), "loaded");
+    assert.equal(ctx.handsToPbn(ctx.collectHands()), PART_SCORE_PBN);
+
+    releaseSlow(
+        '[Deal "N:AKQJ.AKQJ.T98.T9 5432.5432.32.432 T98.T9.AKQJ.AKQJ 76.876.7654.8765"]'
+    );
+    await pending;
+    assert.equal(
+        ctx.handsToPbn(ctx.collectHands()),
+        PART_SCORE_PBN,
+        "stale file import must not overwrite the share-URL deal"
+    );
+});
+
+test("loadFromUrl rejects present-but-invalid dd or play before applying", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.lastDdTablePbn = PART_SCORE_PBN;
+    ctx.lastDdTableTricks = PART_SCORE_DD_TRICKS.slice();
+    assert.equal(ctx.startPlay("north", "D", 7), true);
+    ctx.appendPlay(ctx.playState, "east", "H2", false);
+    const beforeHistory = ctx.playState.history.map((p) => p.key).join("");
+
+    const brokenDd = new URLSearchParams();
+    brokenDd.set("deal", PART_SCORE_PBN);
+    brokenDd.set("dd", "broken");
+    brokenDd.set("sum", ctx.urlChecksum(brokenDd));
+    assert.equal(ctx.loadFromUrl("#" + brokenDd.toString()), "rejected");
+    assert.ok(ctx.playState);
+    assert.equal(ctx.playState.history.map((p) => p.key).join(""), beforeHistory);
+
+    const badPlay = new URLSearchParams();
+    badPlay.set("deal", PART_SCORE_PBN);
+    badPlay.set("dd", PART_SCORE_DD_HEX);
+    badPlay.set("play", "DX");
+    badPlay.set("cards", "SA");
+    badPlay.set("sum", ctx.urlChecksum(badPlay));
+    assert.equal(ctx.loadFromUrl("#" + badPlay.toString()), "rejected");
+    assert.ok(ctx.playState);
+    assert.equal(ctx.playState.history.map((p) => p.key).join(""), beforeHistory);
+
+    const cardsWithoutPlay = new URLSearchParams();
+    cardsWithoutPlay.set("deal", PART_SCORE_PBN);
+    cardsWithoutPlay.set("dd", PART_SCORE_DD_HEX);
+    cardsWithoutPlay.set("cards", "H2");
+    cardsWithoutPlay.set("sum", ctx.urlChecksum(cardsWithoutPlay));
+    assert.equal(ctx.loadFromUrl("#" + cardsWithoutPlay.toString()), "rejected");
+    assert.ok(ctx.playState);
+    assert.equal(ctx.playState.history.map((p) => p.key).join(""), beforeHistory);
+});
+
+test("rejected illegal play link leaves the current position unchanged", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.lastDdTablePbn = PART_SCORE_PBN;
+    ctx.lastDdTableTricks = PART_SCORE_DD_TRICKS.slice();
+    assert.equal(ctx.startPlay("north", "D", 7), true);
+    ctx.appendPlay(ctx.playState, "east", "H2", false);
+    const beforePbn = ctx.handsToPbn(ctx.collectHands());
+    const beforeHistory = ctx.playState.history.map((p) => p.key).join("");
+
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dd", PART_SCORE_DD_HEX);
+    params.set("play", "DN");
+    params.set("cards", "SA");
+    params.set("sum", ctx.urlChecksum(params));
+    assert.equal(ctx.loadFromUrl("#" + params.toString()), "rejected");
+
+    assert.equal(ctx.handsToPbn(ctx.collectHands()), beforePbn);
+    assert.ok(ctx.playState, "existing playState must survive rejection");
+    assert.equal(
+        ctx.playState.history.map((p) => p.key).join(""),
+        beforeHistory
+    );
+    assert.equal(
+        ctx.document.element("result").innerHTML,
+        "This link is damaged or incomplete."
+    );
+});
+
+test("loadFromUrl rejects malformed and follow-suit-illegal card tokens", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+
+    const malformed = new URLSearchParams();
+    malformed.set("deal", PART_SCORE_PBN);
+    malformed.set("dd", PART_SCORE_DD_HEX);
+    malformed.set("play", "DN");
+    malformed.set("cards", "ZZ");
+    malformed.set("sum", ctx.urlChecksum(malformed));
+    assert.equal(ctx.loadFromUrl("#" + malformed.toString()), "rejected");
+    assert.equal(ctx.playState, null);
+
+    // NN: West leads. After S6, North must follow spades (has AQ85), not HA.
+    const revoke = new URLSearchParams();
+    revoke.set("deal", PART_SCORE_PBN);
+    revoke.set("dd", PART_SCORE_DD_HEX);
+    revoke.set("play", "NN");
+    revoke.set("cards", "S6HA");
+    revoke.set("sum", ctx.urlChecksum(revoke));
+    assert.equal(ctx.loadFromUrl("#" + revoke.toString()), "rejected");
+    assert.equal(
+        ctx.document.element("result").innerHTML,
+        "This link is damaged or incomplete."
+    );
+    assert.equal(ctx.playState, null);
+});
+
+test("loadFromUrl rejects an odd-length cards string", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dd", PART_SCORE_DD_HEX);
+    params.set("play", "DN");
+    params.set("cards", "H2S");
+    params.set("sum", ctx.urlChecksum(params));
+    assert.equal(ctx.loadFromUrl("#" + params.toString()), "rejected");
+    assert.equal(ctx.playState, null);
+});
+
+test("damaged share-link status is bold without relocating the message", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const css = readFileSync(join(here, "..", "dds_web.css"), "utf8");
+    const rule = css.match(/#result\.share-url-status-error\s*\{([^}]*)\}/s);
+    assert.ok(rule, "#result.share-url-status-error rule present");
+    assert.match(rule[1], /font-weight:\s*700/);
+    assert.doesNotMatch(rule[1], /text-align:\s*center/);
+    assert.doesNotMatch(rule[1], /justify-content:\s*center/);
+    assert.doesNotMatch(
+        css,
+        /\.grid-filler-se:has\(#result\.share-url-status-error\)/
+    );
+});
+
+test("loadFromUrl marks damaged-link status as bold error", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.loadFromUrl("#deal=N:AK..&sum=nope");
+    const result = document.element("result");
+    assert.equal(result.innerHTML, "This link is damaged or incomplete.");
+    assert.ok(
+        result.classList.contains("share-url-status-error"),
+        "damaged link uses share-url-status-error"
+    );
+});
+
+test("successful share load clears the bold error class", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.loadFromUrl("#deal=N:AK..&sum=nope");
+    assert.ok(document.element("result").classList.contains("share-url-status-error"));
+
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+    assert.equal(
+        document.element("result").classList.contains("share-url-status-error"),
+        false
+    );
 });
 
 test("normalizeBridgeHolding maps every void representation to empty", () => {

@@ -62,6 +62,7 @@ class DdsWebJsTest(unittest.TestCase):
         dds_web_solve_js = rlocation("web/dds_web_solve.js")
         dds_web_play_js = rlocation("web/dds_web_play.js")
         dds_web_sample_deals_js = rlocation("web/dds_web_sample_deals.js")
+        dds_web_share_url_js = rlocation("web/dds_web_share_url.js")
         env = os.environ.copy()
         env["DDS_WEB_JS"] = str(dds_web_js)
         env["DDS_WEB_DEAL_IMPORT_JS"] = str(dds_web_deal_import_js)
@@ -70,6 +71,7 @@ class DdsWebJsTest(unittest.TestCase):
         env["DDS_WEB_SOLVE_JS"] = str(dds_web_solve_js)
         env["DDS_WEB_PLAY_JS"] = str(dds_web_play_js)
         env["DDS_WEB_SAMPLE_DEALS_JS"] = str(dds_web_sample_deals_js)
+        env["DDS_WEB_SHARE_URL_JS"] = str(dds_web_share_url_js)
         try:
             proc = subprocess.run(
                 [node, "--test", str(test_script)],

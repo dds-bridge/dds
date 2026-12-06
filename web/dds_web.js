@@ -11,6 +11,7 @@
 //   web/dds_web_solve.js — WASM queue / DD table / play solves
 //   web/dds_web_play.js — card-by-card play state / trick UI
 //   web/dds_web_sample_deals.js — SAMPLE_DEALS (from hands/*.pbn via gen_sample_deals_js.py)
+//   web/dds_web_share_url.js — shareable URL hash (deal / vul / DD / play)
 // Unit tests: web/tests/dds_web_test.mjs
 // Run with: bazelisk test //web:dds_web_js_test
 // or: python -m unittest web.tests.test_dds_web_js
@@ -61,7 +62,6 @@
             updateContractStatus
             updateResultTableHint
             importDealFromText
-            dealerVulnerabilityForBoard
             chooseDealFile
             handleDealFileSelected
             fillFormWithTestData
@@ -78,6 +78,13 @@
             handRecordNext
             showHandRecordBoard
             clearHandRecordSession
+            invalidateDealFileSelection
+            dealerVulnerabilityForBoard
+            resolveBoardInfo
+            updateBoardInfo
+            clearBoardInfo
+            refreshShareBoardInfo
+            getEffectiveVulnerability
             */
 
 // It's also useful to pass the code through
@@ -123,6 +130,12 @@ function fillFormWithTestData(nesw) {
         exitPlay();
     }
     clear_results();
+    // Replacing hands drops the previous deal's share metadata; URL restore
+    // re-applies vul= after fill.
+    clearBoardInfo();
+    if (typeof setShareVulnerability === "function") {
+        setShareVulnerability("None");
+    }
 
     var holdings = [];
 
@@ -137,6 +150,9 @@ function fillFormWithTestData(nesw) {
     }
 
     updateActionButtons();
+    if (typeof updateUrl === "function") {
+        updateUrl();
+    }
 }
 
 const DDS_ABOUT_TEXT =
@@ -972,14 +988,15 @@ function importDealFromText(text) {
         }
         if (entries.length === 1) {
             clearHandRecordSession();
-            const deal = entries[0].deal;
+            const entry = entries[0];
+            const deal = entry.deal;
             fillFormWithTestData([
                 deal.north,
                 deal.east,
                 deal.south,
                 deal.west,
             ]);
-            updateBoardInfo(entries[0]);
+            updateBoardInfo(entry);
             return "";
         }
         handRecordBoards = entries.map(function (entry) {
@@ -1154,37 +1171,6 @@ function resolveBoardInfo(meta) {
     return { dealer: dealer, vulnerability: vulnerability };
 }
 
-function updateBoardInfo(meta) {
-    const el = document.getElementById("board-info");
-    if (!el) {
-        return;
-    }
-    const info = resolveBoardInfo(meta);
-    if (!info) {
-        el.textContent = "";
-        el.hidden = true;
-        return;
-    }
-    const lines = [];
-    if (info.dealer) {
-        lines.push("Dealer: " + info.dealer);
-    }
-    if (info.vulnerability) {
-        lines.push("Vul: " + info.vulnerability);
-    }
-    el.textContent = lines.join("\n");
-    el.hidden = false;
-}
-
-function clearBoardInfo() {
-    const el = document.getElementById("board-info");
-    if (!el) {
-        return;
-    }
-    el.textContent = "";
-    el.hidden = true;
-}
-
 function clearHandRecordSession() {
     handRecordBoards = [];
     handRecordIndex = 0;
@@ -1200,9 +1186,22 @@ function showHandRecordBoard(index) {
     handRecordIndex = index;
     const board = handRecordBoards[handRecordIndex];
     fillFormWithTestData(handsToDottedDeal(board.hands));
+    // PDF boards omit the flag but have real numbers; treat missing as known.
+    // Parser sequence fallbacks set boardNumberKnown: false explicitly.
+    const boardNumberKnown = Object.prototype.hasOwnProperty.call(
+        board,
+        "boardNumberKnown"
+    )
+        ? !!board.boardNumberKnown
+        : true;
+    updateBoardInfo({
+        boardNumber: board.boardNumber,
+        boardNumberKnown: boardNumberKnown,
+        dealer: board.dealer || null,
+        vulnerability: board.vulnerability || null,
+    });
     updateHandRecordNav();
     setHandRecordStatus("", false);
-    updateBoardInfo(board);
 }
 function handRecordPrev() {
     if (handRecordIndex <= 0) {
@@ -1299,6 +1298,10 @@ function chooseDealFile() {
 }
 
 let dealFileSelectionGeneration = 0;
+
+function invalidateDealFileSelection() {
+    dealFileSelectionGeneration += 1;
+}
 
 function dealFileSelectionIsCurrent(input, file, selectionGeneration) {
     return selectionGeneration === dealFileSelectionGeneration
@@ -1414,12 +1417,88 @@ function * hand_elements() {
     }
 }
 
+// Shareable URLs keep board metadata here so hash vul= can override display.
+let boardInfoMeta = null;
+
+function updateBoardInfo(meta) {
+    boardInfoMeta = meta || null;
+    refreshShareBoardInfo();
+}
+
+function clearBoardInfo() {
+    boardInfoMeta = null;
+    refreshShareBoardInfo();
+}
+
+function getEffectiveVulnerability() {
+    // Explicit share/hash vul wins over board metadata / cycle.
+    if (typeof getShareVulnerability === "function") {
+        const explicit = getShareVulnerability();
+        if (explicit && explicit !== "None") {
+            return explicit;
+        }
+    }
+    if (!boardInfoMeta) {
+        return "None";
+    }
+    // Explicit PBN Vulnerable (including None) wins over board-cycle defaults.
+    if (
+        Object.prototype.hasOwnProperty.call(boardInfoMeta, "vulnerability") &&
+        boardInfoMeta.vulnerability != null
+    ) {
+        return normalizeVulnerabilityDisplay(boardInfoMeta.vulnerability) ||
+            "None";
+    }
+    if (boardInfoMeta.boardNumberKnown) {
+        const presumed = dealerVulnerabilityForBoard(boardInfoMeta.boardNumber);
+        if (presumed && presumed.vulnerability) {
+            return presumed.vulnerability;
+        }
+    }
+    return "None";
+}
+
+function refreshShareBoardInfo() {
+    const el = document.getElementById("board-info");
+    if (!el) {
+        return;
+    }
+    const lines = [];
+    // Dealer comes from resolveBoardInfo (explicit tag or board-cycle presumption).
+    // Vulnerability uses getEffectiveVulnerability so hash vul= can win.
+    const resolved = resolveBoardInfo(boardInfoMeta);
+    if (resolved && resolved.dealer) {
+        lines.push("Dealer: " + resolved.dealer);
+    }
+    const vul = getEffectiveVulnerability();
+    if (resolved) {
+        // Imported/board context: show Vul including None (matches PBN display).
+        if (vul) {
+            lines.push("Vul: " + vul);
+        }
+    } else if (vul && vul !== "None") {
+        // Share-hash-only: keep the corner clean when vulnerability is None.
+        lines.push("Vul: " + vul);
+    }
+    if (!lines.length) {
+        el.textContent = "";
+        el.hidden = true;
+        return;
+    }
+    el.textContent = lines.join("\n");
+    el.hidden = false;
+}
+
 function clearTestData() {
     if (typeof exitPlay === "function") {
         exitPlay();
     }
     clearHandRecordSession();
     clear_results();
+    clearBoardInfo();
+    if (typeof setShareVulnerability === "function") {
+        setShareVulnerability("None");
+    }
 
     for (const element of hand_elements()) {
         element.value = "";
@@ -1427,6 +1506,9 @@ function clearTestData() {
 
     updateActionButtons();
     focusNorthSpades();
+    if (typeof updateUrl === "function") {
+        updateUrl();
+    }
 }
 
 function rotateClockwise() {
@@ -1437,6 +1519,10 @@ function rotateClockwise() {
     // Seat labels in #board-info refer to the imported orientation; after a
     // clockwise rotation they would name the wrong seats, so clear them.
     clearBoardInfo();
+    // Hash vul= is partnership metadata for the pre-rotation seats too.
+    if (typeof setShareVulnerability === "function") {
+        setShareVulnerability("None");
+    }
 
     var hands = [];
 
@@ -1455,6 +1541,9 @@ function rotateClockwise() {
     }
 
     updateActionButtons();
+    if (typeof updateUrl === "function") {
+        updateUrl();
+    }
 }
 
 function allDeckCards() {
@@ -3114,6 +3203,9 @@ function updateActionButtons(activeElement) {
 
     lastDealWasComplete = dealComplete;
     updateSavePbnMenuEnablement(hands);
+    if (typeof updateUrl === "function") {
+        updateUrl();
+    }
 }
 
 function collectHands() {
@@ -3226,7 +3318,30 @@ function pageLoad() {
     }
     document.addEventListener("selectionchange", handleSuitSelectionChange);
     document.addEventListener("focusout", handleDocumentFocusOut);
-    updateActionButtons();
+
+    if (typeof installShareUrlHandlers === "function") {
+        installShareUrlHandlers();
+    }
+    // Load any share hash before the first empty-diagram solve so a damaged
+    // link's status is not wiped by clear_results from that worker.
+    let urlOutcome = "empty";
+    if (typeof loadFromUrl === "function") {
+        urlOutcome = loadFromUrl();
+    }
+    if (urlOutcome !== "rejected") {
+        updateActionButtons();
+        if (urlOutcome === "empty" && typeof updateUrl === "function") {
+            updateUrl();
+        }
+    } else {
+        const hands = collectHands();
+        updateDeckStatus(hands);
+        updateHandCardCounts(hands);
+        updateResultTableHint(hands);
+        updateResultTableCellLabels(hands);
+        updateContractStatus();
+        updateSavePbnMenuEnablement(hands);
+    }
     focusNorthSpades();
     // Programmatic focus may not emit selectionchange; paint the caret so
     // refresh is ready for typed pips with no extra click.
