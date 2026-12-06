@@ -9356,11 +9356,12 @@ test("writeUrl and loadFromUrl preserve auto-play history flags via lowercase ca
     ctx.lastDdTablePbn = PART_SCORE_PBN;
     ctx.lastDdTableTricks = PART_SCORE_DD_TRICKS.slice();
     assert.equal(ctx.startPlay("north", "D", 7), true);
+    // East leads H2; South is void in hearts so any owned card is legal.
     ctx.appendPlay(ctx.playState, "east", "H2", false);
-    ctx.appendPlay(ctx.playState, "south", "H3", true);
+    ctx.appendPlay(ctx.playState, "south", "S9", true);
     ctx.writeUrl();
     const params = shareParamsFromHash(ctx.location.hash);
-    assert.equal(params.get("cards"), "H2h3");
+    assert.equal(params.get("cards"), "H2s9");
 
     ctx.loadFromUrl(ctx.location.hash);
     assert.equal(ctx.playState.history.length, 2);
@@ -9447,6 +9448,65 @@ test("explicit Vulnerable None is not replaced by board-cycle presumed vul", () 
     assert.equal(ctx.getEffectiveVulnerability(), "None");
     ctx.writeUrl();
     assert.equal(shareParamsFromHash(ctx.location.hash).has("vul"), false);
+});
+
+test("loadFromUrl rejects illegal card ownership in play history", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    // DN: East leads. SA belongs to North, so East cannot play it.
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dd", PART_SCORE_DD_HEX);
+    params.set("play", "DN");
+    params.set("cards", "SA");
+    params.set("sum", ctx.urlChecksum(params));
+    assert.equal(ctx.loadFromUrl("#" + params.toString()), "rejected");
+    assert.equal(
+        ctx.document.element("result").innerHTML,
+        "This link is damaged or incomplete."
+    );
+    assert.equal(ctx.playState, null);
+});
+
+test("loadFromUrl rejects malformed and follow-suit-illegal card tokens", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+
+    const malformed = new URLSearchParams();
+    malformed.set("deal", PART_SCORE_PBN);
+    malformed.set("dd", PART_SCORE_DD_HEX);
+    malformed.set("play", "DN");
+    malformed.set("cards", "ZZ");
+    malformed.set("sum", ctx.urlChecksum(malformed));
+    assert.equal(ctx.loadFromUrl("#" + malformed.toString()), "rejected");
+    assert.equal(ctx.playState, null);
+
+    // NN: West leads. After S6, North must follow spades (has AQ85), not HA.
+    const revoke = new URLSearchParams();
+    revoke.set("deal", PART_SCORE_PBN);
+    revoke.set("dd", PART_SCORE_DD_HEX);
+    revoke.set("play", "NN");
+    revoke.set("cards", "S6HA");
+    revoke.set("sum", ctx.urlChecksum(revoke));
+    assert.equal(ctx.loadFromUrl("#" + revoke.toString()), "rejected");
+    assert.equal(
+        ctx.document.element("result").innerHTML,
+        "This link is damaged or incomplete."
+    );
+    assert.equal(ctx.playState, null);
+});
+
+test("loadFromUrl rejects an odd-length cards string", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    flushTimers(ctx);
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dd", PART_SCORE_DD_HEX);
+    params.set("play", "DN");
+    params.set("cards", "H2S");
+    params.set("sum", ctx.urlChecksum(params));
+    assert.equal(ctx.loadFromUrl("#" + params.toString()), "rejected");
+    assert.equal(ctx.playState, null);
 });
 
 test("damaged share-link status is bold without relocating the message", () => {
