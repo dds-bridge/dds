@@ -619,8 +619,18 @@ td {
 #play-bar[hidden],
 #play-hint[hidden],
 #play-score[hidden],
+#board-info[hidden],
 #trick-status[hidden] {
   display: none !important;
+}
+
+#board-info {
+  font-size: 0.55em;
+  font-weight: 700;
+  line-height: 1.3;
+  margin-right: 0.5em;
+  text-align: left;
+  white-space: pre-line;
 }
 
 #play-hint {

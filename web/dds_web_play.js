@@ -563,6 +563,9 @@
         });
         setPlayModeChrome(true);
         renderPlayUi();
+        if (typeof global.updateUrl === "function") {
+            global.updateUrl();
+        }
         // Do not schedule here: applyResultCellSelection already schedules, and
         // the in-flight deal-solve worker calls refreshPlayTricks right after
         // ensurePlayForSelectedContract. Nesting scheduleDealSolve would solve
@@ -596,6 +599,9 @@
                 typeof global.collectHands === "function") {
             global.updateHandCardDisplays(global.collectHands());
         }
+        if (typeof global.updateUrl === "function") {
+            global.updateUrl();
+        }
         // Clear the DD-table selection so a following scheduleDealSolve does
         // not call ensurePlayForSelectedContract and re-enter play (Edit hands).
         if (global.selectedContractState &&
@@ -621,6 +627,9 @@
         // cannot repaint badges or auto-play onto the new position (undo race).
         if (typeof global.leadTricksRequestId === "number") {
             global.leadTricksRequestId += 1;
+        }
+        if (typeof global.updateUrl === "function") {
+            global.updateUrl();
         }
         if (typeof global.scheduleDealSolve === "function") {
             void global.scheduleDealSolve();

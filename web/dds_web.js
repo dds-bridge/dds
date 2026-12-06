@@ -11,6 +11,7 @@
 //   web/dds_web_solve.js — WASM queue / DD table / play solves
 //   web/dds_web_play.js — card-by-card play state / trick UI
 //   web/dds_web_sample_deals.js — SAMPLE_DEALS (from hands/*.pbn via gen_sample_deals_js.py)
+//   web/dds_web_share_url.js — shareable URL hash (deal / vul / DD / play)
 // Unit tests: web/tests/dds_web_test.mjs
 // Run with: bazelisk test //web:dds_web_js_test
 // or: python -m unittest web.tests.test_dds_web_js
@@ -77,6 +78,10 @@
             handRecordNext
             showHandRecordBoard
             clearHandRecordSession
+            dealerVulnerabilityForBoard
+            updateBoardInfo
+            clearBoardInfo
+            refreshShareBoardInfo
             */
 
 // It's also useful to pass the code through
@@ -136,6 +141,9 @@ function fillFormWithTestData(nesw) {
     }
 
     updateActionButtons();
+    if (typeof updateUrl === "function") {
+        updateUrl();
+    }
 }
 
 const DDS_ABOUT_TEXT =
@@ -1275,12 +1283,94 @@ function * hand_elements() {
     }
 }
 
+// Explicit vulnerability for shareable URLs / #board-info. Hash vul= wins over
+// any board-presumed value when present.
+const BOARD_DEALER_CYCLE = ["North", "East", "South", "West"];
+const BOARD_VULNERABILITY_CYCLE = [
+    "None", "N-S", "E-W", "Both",
+    "N-S", "E-W", "Both", "None",
+    "E-W", "Both", "None", "N-S",
+    "Both", "None", "N-S", "E-W",
+];
+
+function dealerVulnerabilityForBoard(boardNumber) {
+    const number = Number(boardNumber);
+    if (!Number.isInteger(number) || number < 1) {
+        return null;
+    }
+    return {
+        dealer: BOARD_DEALER_CYCLE[(number - 1) % 4],
+        vulnerability: BOARD_VULNERABILITY_CYCLE[(number - 1) % 16],
+    };
+}
+
+let boardInfoMeta = null;
+
+function updateBoardInfo(meta) {
+    boardInfoMeta = meta || null;
+    refreshShareBoardInfo();
+}
+
+function clearBoardInfo() {
+    boardInfoMeta = null;
+    refreshShareBoardInfo();
+}
+
+function refreshShareBoardInfo() {
+    const el = document.getElementById("board-info");
+    if (!el) {
+        return;
+    }
+    const lines = [];
+    let presumed = null;
+    if (
+        boardInfoMeta &&
+        (boardInfoMeta.boardNumberKnown || boardInfoMeta.dealer ||
+            boardInfoMeta.vulnerability)
+    ) {
+        if (boardInfoMeta.boardNumberKnown) {
+            presumed = dealerVulnerabilityForBoard(boardInfoMeta.boardNumber);
+        }
+        const dealer = boardInfoMeta.dealer || (presumed && presumed.dealer);
+        if (dealer) {
+            lines.push("Dealer: " + dealer);
+        }
+    }
+    // Explicit share vul wins over board-presumed.
+    let vul = typeof getShareVulnerability === "function"
+        ? getShareVulnerability()
+        : "None";
+    if (vul === "None" && presumed) {
+        vul = presumed.vulnerability || "None";
+    }
+    if (vul && vul !== "None") {
+        lines.push("Vul: " + vul);
+    } else if (
+        boardInfoMeta &&
+        boardInfoMeta.vulnerability &&
+        boardInfoMeta.vulnerability !== "None"
+    ) {
+        lines.push("Vul: " + boardInfoMeta.vulnerability);
+    }
+    if (!lines.length) {
+        el.textContent = "";
+        el.hidden = true;
+        return;
+    }
+    el.textContent = lines.join("\n");
+    el.hidden = false;
+}
+
 function clearTestData() {
     if (typeof exitPlay === "function") {
         exitPlay();
     }
     clearHandRecordSession();
     clear_results();
+    clearBoardInfo();
+    if (typeof setShareVulnerability === "function") {
+        setShareVulnerability("None");
+    }
 
     for (const element of hand_elements()) {
         element.value = "";
@@ -1288,6 +1378,9 @@ function clearTestData() {
 
     updateActionButtons();
     focusNorthSpades();
+    if (typeof updateUrl === "function") {
+        updateUrl();
+    }
 }
 
 function rotateClockwise() {
@@ -1313,6 +1406,9 @@ function rotateClockwise() {
     }
 
     updateActionButtons();
+    if (typeof updateUrl === "function") {
+        updateUrl();
+    }
 }
 
 function allDeckCards() {
@@ -2972,6 +3068,9 @@ function updateActionButtons(activeElement) {
 
     lastDealWasComplete = dealComplete;
     updateSavePbnMenuEnablement(hands);
+    if (typeof updateUrl === "function") {
+        updateUrl();
+    }
 }
 
 function collectHands() {
@@ -3089,5 +3188,14 @@ function pageLoad() {
     // Programmatic focus may not emit selectionchange; paint the caret so
     // refresh is ready for typed pips with no extra click.
     updateHandCardDisplays(collectHands());
+
+    if (typeof installShareUrlHandlers === "function") {
+        installShareUrlHandlers();
+    }
+    if (typeof loadFromUrl === "function") {
+        loadFromUrl();
+    } else if (typeof updateUrl === "function") {
+        updateUrl();
+    }
 }
 

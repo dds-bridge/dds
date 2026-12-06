@@ -1,0 +1,518 @@
+// Copyright 2020-2026 Adam Wildavsky
+//
+//   Use of this source code is governed by an MIT-style
+//   license that can be found in the LICENSE file or at
+//   https://opensource.org/licenses/MIT
+
+// Shareable URL hash for DDS Web (macroxue bridge-solver style).
+// The hash mirrors deal, vulnerability, DD table and play so a copied link
+// reopens the same position, e.g.
+//   #deal=N:....&vul=N-S&dd=<20 hex>&play=DN&cards=H2&sum=<checksum>
+// Loaded after sample deals and before dds_web.js.
+
+/* eslint-env es6 */
+/* exported encodeDd decodeDd urlChecksum writeUrl updateUrl loadFromUrl
+            setShareVulnerability getShareVulnerability setShareUrlDebounceMs
+            installShareUrlHandlers paintDdTableFromTricks */
+
+"use strict";
+
+(function (global) {
+    // DDS CalcDDtablePBN res_table order: strains S,H,D,C,N × seats N,E,S,W.
+    const DD_STRAINS = ["S", "H", "D", "C", "N"];
+    const DD_SEAT_LETTERS = ["N", "E", "S", "W"];
+    const SHARE_VULNERABILITIES = ["None", "N-S", "E-W", "Both"];
+    const VUL_ALIASES = {
+        None: "None",
+        Love: "None",
+        "-": "None",
+        "N-S": "N-S",
+        NS: "N-S",
+        "E-W": "E-W",
+        EW: "E-W",
+        Both: "Both",
+        All: "Both",
+    };
+    const SEAT_FROM_LETTER = {
+        N: "north",
+        E: "east",
+        S: "south",
+        W: "west",
+    };
+
+    let shareUrlLoaded = false;
+    let shareUrlTimer = null;
+    let shareUrlDebounceMs = 200;
+    let deferredShareUrlHash = null;
+    let shareVulnerability = "None";
+    const LINK_WAITING_NOTE = " The new link opens when this finishes.";
+
+    function encodeDd(tricks) {
+        if (!tricks || tricks.length !== 20) {
+            return "";
+        }
+        return tricks.map((n) => Number(n).toString(16)).join("");
+    }
+
+    // Back to a 20-int res_table snapshot, or null if malformed.
+    function decodeDd(dd, numTricks) {
+        if (!/^[0-9a-d]{20}$/i.test(String(dd || ""))) {
+            return null;
+        }
+        const tricks = [...String(dd)].map((c) => parseInt(c, 16));
+        if (tricks.some((t) => t > numTricks)) {
+            return null;
+        }
+        return tricks;
+    }
+
+    // 32-bit FNV-1a in base 36 of the params other than sum: catches typos and
+    // truncation. Over decoded values, so a link survives apps that re-encode
+    // it (e.g. %3A back to ':').
+    function urlChecksum(params) {
+        const text = [...params]
+            .filter(([key]) => key !== "sum")
+            .map(([key, value]) => key + "=" + value)
+            .join("&");
+        let h = 0x811c9dc5;
+        for (let i = 0; i < text.length; ++i) {
+            h ^= text.charCodeAt(i);
+            h = Math.imul(h, 0x01000193) >>> 0;
+        }
+        return h.toString(36);
+    }
+
+    function normalizeShareVulnerability(raw) {
+        if (raw == null || raw === "") {
+            return "None";
+        }
+        const key = String(raw).trim();
+        if (Object.prototype.hasOwnProperty.call(VUL_ALIASES, key)) {
+            return VUL_ALIASES[key];
+        }
+        return SHARE_VULNERABILITIES.includes(key) ? key : "None";
+    }
+
+    function setShareVulnerability(vul) {
+        shareVulnerability = normalizeShareVulnerability(vul);
+        if (typeof global.refreshShareBoardInfo === "function") {
+            global.refreshShareBoardInfo();
+        } else {
+            paintShareVulnerability();
+        }
+        updateUrl();
+    }
+
+    function getShareVulnerability() {
+        return shareVulnerability;
+    }
+
+    function paintShareVulnerability() {
+        const el = global.document && global.document.getElementById("board-info");
+        if (!el) {
+            return;
+        }
+        if (shareVulnerability === "None") {
+            // Keep dealer lines from board-info helpers when present.
+            if (typeof global.refreshShareBoardInfo === "function") {
+                return;
+            }
+            el.textContent = "";
+            el.hidden = true;
+            return;
+        }
+        const existing = String(el.textContent || "");
+        const withoutVul = existing
+            .split("\n")
+            .filter((line) => !/^Vul:/i.test(line.trim()))
+            .join("\n")
+            .trim();
+        const lines = [];
+        if (withoutVul) {
+            lines.push(withoutVul);
+        }
+        lines.push("Vul: " + shareVulnerability);
+        el.textContent = lines.join("\n");
+        el.hidden = false;
+    }
+
+    function setShareUrlDebounceMs(ms) {
+        shareUrlDebounceMs = Number(ms);
+        if (shareUrlDebounceMs <= 0 && shareUrlTimer != null) {
+            clearTimeout(shareUrlTimer);
+            shareUrlTimer = null;
+        }
+    }
+
+    function dealTricksCount(hands) {
+        if (!hands) {
+            return 0;
+        }
+        const dirs = global.DIRECTIONS || ["north", "east", "south", "west"];
+        return (hands[dirs[0]] || []).length;
+    }
+
+    function currentDealPbn() {
+        if (
+            typeof global.collectHands !== "function" ||
+            typeof global.handsToPbn !== "function" ||
+            typeof global.inputIsValid !== "function"
+        ) {
+            return null;
+        }
+        const hands = global.collectHands();
+        if (global.inputIsValid(hands).length) {
+            return null;
+        }
+        return global.handsToPbn(hands);
+    }
+
+    function playCardsString(state) {
+        if (!state || !state.history || !state.history.length) {
+            return "";
+        }
+        return state.history.map((play) => String(play.key).toUpperCase()).join("");
+    }
+
+    function playParam(state) {
+        if (!state) {
+            return "";
+        }
+        const denom = String(state.denomination || "").toUpperCase();
+        const declarer = String(state.declarer || "");
+        if (!denom || !declarer) {
+            return "";
+        }
+        return denom + declarer.charAt(0).toUpperCase();
+    }
+
+    function writeUrl() {
+        if (!shareUrlLoaded) {
+            return;
+        }
+        // Leave a link waiting on a solve in the address bar.
+        if (deferredShareUrlHash !== null) {
+            return;
+        }
+        const location = global.location || (global.window && global.window.location);
+        const history = global.history || (global.window && global.window.history);
+        if (!location || !history || typeof history.replaceState !== "function") {
+            return;
+        }
+        const params = new URLSearchParams();
+        const deal = currentDealPbn();
+        if (deal) {
+            params.set("deal", deal);
+            if (shareVulnerability !== "None") {
+                params.set("vul", shareVulnerability);
+            }
+            if (
+                global.lastDdTableTricks &&
+                global.lastDdTableTricks.length === 20 &&
+                global.lastDdTablePbn === deal
+            ) {
+                params.set("dd", encodeDd(global.lastDdTableTricks));
+            }
+            if (typeof global.isPlayMode === "function" && global.isPlayMode() &&
+                    global.playState && params.get("dd")) {
+                const play = playParam(global.playState);
+                if (play) {
+                    params.set("play", play);
+                    const cards = playCardsString(global.playState);
+                    if (cards) {
+                        params.set("cards", cards);
+                    }
+                }
+            }
+            params.set("sum", urlChecksum(params));
+        }
+        const hash = deal ? "#" + params.toString() : "";
+        if (hash === location.hash) {
+            return;
+        }
+        try {
+            history.replaceState(
+                null,
+                "",
+                hash || location.pathname + location.search
+            );
+        } catch (err) {
+            console.warn("URL not updated:", err);
+        }
+    }
+
+    function updateUrl() {
+        if (!shareUrlLoaded) {
+            return;
+        }
+        if (shareUrlTimer != null) {
+            clearTimeout(shareUrlTimer);
+            shareUrlTimer = null;
+        }
+        if (shareUrlDebounceMs <= 0) {
+            writeUrl();
+            return;
+        }
+        shareUrlTimer = setTimeout(() => {
+            shareUrlTimer = null;
+            writeUrl();
+        }, shareUrlDebounceMs);
+    }
+
+    function setStatusMessage(message) {
+        const result = global.document && global.document.getElementById("result");
+        if (result) {
+            result.innerHTML = message;
+        }
+    }
+
+    function paintDdTableFromTricks(tricks) {
+        const table = global.document && global.document.getElementById("result-table");
+        if (!table || !table.rows || !tricks || tricks.length !== 20) {
+            return false;
+        }
+        const denominations = global.DENOMINATIONS || ["C", "D", "H", "S", "N"];
+        const directions = global.DIRECTIONS || ["north", "east", "south", "west"];
+        for (let strainIndex = 0; strainIndex < DD_STRAINS.length; strainIndex++) {
+            const denomination = DD_STRAINS[strainIndex];
+            const column = denominations.indexOf(denomination) + 1;
+            if (column < 1) {
+                continue;
+            }
+            for (let seatIndex = 0; seatIndex < DD_SEAT_LETTERS.length; seatIndex++) {
+                const direction = directions[seatIndex];
+                const row = directions.indexOf(direction) + 1;
+                const cell = table.rows[row] && table.rows[row].cells[column];
+                if (!cell) {
+                    continue;
+                }
+                cell.innerHTML = String(tricks[strainIndex * 4 + seatIndex]);
+            }
+        }
+        return true;
+    }
+
+    function fillDealFromPbn(dealPbn) {
+        let deal = null;
+        if (typeof global.parseFirstDealFromText === "function") {
+            try {
+                deal = global.parseFirstDealFromText('[Deal "' + dealPbn + '"]');
+            } catch (_err) {
+                deal = null;
+            }
+        }
+        if (!deal) {
+            return "Couldn't use the deal in the link.";
+        }
+        if (typeof global.fillFormWithTestData === "function") {
+            global.fillFormWithTestData([
+                deal.north,
+                deal.east,
+                deal.south,
+                deal.west,
+            ]);
+        }
+        return "";
+    }
+
+    function tricksForContract(tricks, denomination, declarer) {
+        const strainIndex = DD_STRAINS.indexOf(String(denomination).toUpperCase());
+        const seatIndex = (global.DIRECTIONS || ["north", "east", "south", "west"])
+            .indexOf(declarer);
+        if (strainIndex < 0 || seatIndex < 0 || !tricks) {
+            return null;
+        }
+        return tricks[strainIndex * 4 + seatIndex];
+    }
+
+    function resumeShareUrlPlay(play, cards, tricks) {
+        if (!/^[CDHSN][NESW]$/.test(play)) {
+            return;
+        }
+        const denomination = play.charAt(0);
+        const declarer = SEAT_FROM_LETTER[play.charAt(1)];
+        const target = tricksForContract(tricks, denomination, declarer);
+        if (target == null || typeof global.startPlay !== "function") {
+            return;
+        }
+        if (!global.startPlay(declarer, denomination, target)) {
+            return;
+        }
+        const cardText = String(cards || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+        if (!cardText || !global.playState) {
+            return;
+        }
+        for (let i = 0; i + 1 < cardText.length; i += 2) {
+            const key = cardText.slice(i, i + 2);
+            const replay = typeof global.replayPlayState === "function"
+                ? global.replayPlayState(global.playState)
+                : null;
+            const seat = replay && replay.seat;
+            if (!seat || typeof global.appendPlay !== "function") {
+                break;
+            }
+            global.appendPlay(global.playState, seat, key, false);
+        }
+        if (typeof global.renderPlayUi === "function") {
+            global.renderPlayUi();
+        }
+        if (typeof global.scheduleDealSolve === "function") {
+            void global.scheduleDealSolve();
+        }
+    }
+
+    function isShareUrlBusy() {
+        if (global.shareUrlBusy) {
+            return true;
+        }
+        return !!(global.dealSolveQueued || global.dealSolvePending);
+    }
+
+    function loadFromUrl(hash) {
+        shareUrlLoaded = true;
+        const location = global.location || (global.window && global.window.location);
+        const rawHash = hash == null
+            ? (location && location.hash) || ""
+            : String(hash);
+
+        // A plain URL gets the link to the page's current deal (if any).
+        if (!rawHash || rawHash === "#") {
+            deferredShareUrlHash = null;
+            updateUrl();
+            return;
+        }
+
+        const reject = (message) => {
+            setStatusMessage(message);
+            updateUrl();
+        };
+
+        const params = new URLSearchParams(rawHash.replace(/^#/, ""));
+        const deal = params.get("deal");
+        if (params.get("sum") !== urlChecksum(params) || !deal) {
+            reject("This link is damaged or incomplete.");
+            return;
+        }
+
+        const error = fillDealFromPbn(deal);
+        if (error) {
+            reject(error);
+            return;
+        }
+
+        // Validate after fill: duplicated / unequal hands.
+        if (
+            typeof global.collectHands === "function" &&
+            typeof global.inputIsValid === "function"
+        ) {
+            const message = global.inputIsValid(global.collectHands());
+            if (message) {
+                reject("Couldn't use the deal in the link: " + message);
+                return;
+            }
+        }
+
+        const vul = params.get("vul");
+        shareVulnerability = SHARE_VULNERABILITIES.includes(vul)
+            ? vul
+            : normalizeShareVulnerability(vul);
+        if (typeof global.refreshShareBoardInfo === "function") {
+            global.refreshShareBoardInfo();
+        } else {
+            paintShareVulnerability();
+        }
+
+        const hands = typeof global.collectHands === "function"
+            ? global.collectHands()
+            : null;
+        const numTricks = dealTricksCount(hands) || 13;
+        const dd = decodeDd(params.get("dd") || "", numTricks);
+        if (!dd) {
+            setStatusMessage("Loaded deal from link.");
+            updateUrl();
+            return;
+        }
+
+        global.lastDdTableTricks = dd.slice();
+        global.lastDdTablePbn =
+            typeof global.handsToPbn === "function" && hands
+                ? global.handsToPbn(hands)
+                : deal;
+        paintDdTableFromTricks(dd);
+        if (typeof global.updateResultTableHint === "function" && hands) {
+            global.updateResultTableHint(hands);
+        }
+        setStatusMessage("Loaded deal and DD table from link.");
+
+        const play = params.get("play") || "";
+        if (/^[CDHSN][NESW]$/.test(play)) {
+            resumeShareUrlPlay(play, params.get("cards") || "", dd);
+        }
+        deferredShareUrlHash = null;
+        updateUrl();
+    }
+
+    function installShareUrlHandlers() {
+        const win = global.window || global;
+        if (!win || typeof win.addEventListener !== "function") {
+            return;
+        }
+        win.addEventListener("hashchange", () => {
+            const location = global.location || win.location;
+            if (!location) {
+                return;
+            }
+            if (!location.hash) {
+                updateUrl();
+                return;
+            }
+            if (isShareUrlBusy()) {
+                deferredShareUrlHash = location.hash;
+                const result = global.document &&
+                    global.document.getElementById("result");
+                if (
+                    result &&
+                    !String(result.innerHTML || "").endsWith(LINK_WAITING_NOTE)
+                ) {
+                    result.innerHTML = String(result.innerHTML || "") +
+                        LINK_WAITING_NOTE;
+                }
+                return;
+            }
+            loadFromUrl();
+        });
+    }
+
+    function flushDeferredShareUrl() {
+        if (deferredShareUrlHash == null || isShareUrlBusy()) {
+            return;
+        }
+        const hash = deferredShareUrlHash;
+        deferredShareUrlHash = null;
+        loadFromUrl(hash);
+    }
+
+    Object.defineProperty(global, "shareUrlLoaded", {
+        get() {
+            return shareUrlLoaded;
+        },
+        set(value) {
+            shareUrlLoaded = !!value;
+        },
+        configurable: true,
+    });
+
+    global.encodeDd = encodeDd;
+    global.decodeDd = decodeDd;
+    global.urlChecksum = urlChecksum;
+    global.writeUrl = writeUrl;
+    global.updateUrl = updateUrl;
+    global.loadFromUrl = loadFromUrl;
+    global.setShareVulnerability = setShareVulnerability;
+    global.getShareVulnerability = getShareVulnerability;
+    global.setShareUrlDebounceMs = setShareUrlDebounceMs;
+    global.installShareUrlHandlers = installShareUrlHandlers;
+    global.paintDdTableFromTricks = paintDdTableFromTricks;
+    global.flushDeferredShareUrl = flushDeferredShareUrl;
+    global.paintShareVulnerability = paintShareVulnerability;
+})(typeof globalThis !== "undefined" ? globalThis : this);
