@@ -9403,3 +9403,48 @@ test("writeUrl includes presumed board vulnerability when share vul is None", ()
     const params = shareParamsFromHash(ctx.location.hash);
     assert.equal(params.get("vul"), "N-S");
 });
+
+test("parseAllDealsFromText honors Dealer and Vulnerable tags", () => {
+    const ctx = loadDdsWeb(createMockDocument());
+    const text = [
+        `[Board "1"]`,
+        `[Dealer "S"]`,
+        `[Vulnerable "All"]`,
+        `[Deal "${PART_SCORE_PBN}"]`,
+    ].join("\n");
+    const deals = ctx.parseAllDealsFromText(text);
+    assert.equal(deals[0].dealer, "South");
+    assert.equal(deals[0].vulnerability, "Both");
+});
+
+test("import with explicit Vulnerable All shows Both and writes vul=Both", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    const text = [
+        `[Board "1"]`,
+        `[Vulnerable "All"]`,
+        `[Deal "${PART_SCORE_PBN}"]`,
+    ].join("\n");
+    assert.equal(ctx.importDealFromText(text), "");
+    assert.match(documentBoardInfo(ctx), /Vul:\s*Both/);
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).get("vul"), "Both");
+});
+
+test("explicit Vulnerable None is not replaced by board-cycle presumed vul", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    // Board 2 cycle would be N-S; explicit None must win and omit vul=.
+    ctx.updateBoardInfo({
+        boardNumber: "2",
+        boardNumberKnown: true,
+        vulnerability: "None",
+    });
+    assert.equal(ctx.getEffectiveVulnerability(), "None");
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).has("vul"), false);
+});

@@ -1348,7 +1348,7 @@ function clearBoardInfo() {
 }
 
 function getEffectiveVulnerability() {
-    // Explicit share/hash vul wins over board-presumed display.
+    // Explicit share/hash vul wins over board metadata / cycle.
     if (typeof getShareVulnerability === "function") {
         const explicit = getShareVulnerability();
         if (explicit && explicit !== "None") {
@@ -1358,7 +1358,11 @@ function getEffectiveVulnerability() {
     if (!boardInfoMeta) {
         return "None";
     }
-    if (boardInfoMeta.vulnerability && boardInfoMeta.vulnerability !== "None") {
+    // Explicit PBN Vulnerable (including None) wins over board-cycle defaults.
+    if (
+        Object.prototype.hasOwnProperty.call(boardInfoMeta, "vulnerability") &&
+        boardInfoMeta.vulnerability != null
+    ) {
         return boardInfoMeta.vulnerability;
     }
     if (boardInfoMeta.boardNumberKnown) {

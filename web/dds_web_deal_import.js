@@ -338,6 +338,79 @@
         return { boardNumber: raw, boardNumberKnown: true };
     }
 
+    const DEALER_FROM_PBN = {
+        N: "North",
+        North: "North",
+        E: "East",
+        East: "East",
+        S: "South",
+        South: "South",
+        W: "West",
+        West: "West",
+    };
+
+    const VULNERABILITY_FROM_PBN = {
+        None: "None",
+        Love: "None",
+        "-": "None",
+        o: "None",
+        O: "None",
+        "N-S": "N-S",
+        NS: "N-S",
+        n: "N-S",
+        N: "N-S",
+        "E-W": "E-W",
+        EW: "E-W",
+        e: "E-W",
+        E: "E-W",
+        Both: "Both",
+        All: "Both",
+        b: "Both",
+        B: "Both",
+        a: "Both",
+        A: "Both",
+    };
+
+    function lastPbnTagValue(preceding, tagName) {
+        const re = new RegExp(
+            "\\[" + tagName + "\\s+\"([^\"]+)\"\\s*\\]",
+            "gi"
+        );
+        const tags = preceding.match(re);
+        if (!tags || tags.length === 0) {
+            return null;
+        }
+        const last = new RegExp(
+            "\\[" + tagName + "\\s+\"([^\"]+)\"\\s*\\]",
+            "i"
+        ).exec(tags[tags.length - 1]);
+        return last ? last[1].trim() : null;
+    }
+
+    function boardMetaFromPrecedingTags(preceding, fallbackBoardNumber) {
+        const board = boardNumberFromPrecedingTags(preceding, fallbackBoardNumber);
+        const dealerRaw = lastPbnTagValue(preceding, "Dealer");
+        const vulRaw = lastPbnTagValue(preceding, "Vulnerable");
+        let dealer = null;
+        if (dealerRaw != null && dealerRaw !== "") {
+            dealer = DEALER_FROM_PBN[dealerRaw] ||
+                DEALER_FROM_PBN[dealerRaw.toUpperCase()] ||
+                null;
+        }
+        let vulnerability = null;
+        if (vulRaw != null && vulRaw !== "") {
+            if (Object.prototype.hasOwnProperty.call(VULNERABILITY_FROM_PBN, vulRaw)) {
+                vulnerability = VULNERABILITY_FROM_PBN[vulRaw];
+            }
+        }
+        return {
+            boardNumber: board.boardNumber,
+            boardNumberKnown: board.boardNumberKnown,
+            dealer: dealer,
+            vulnerability: vulnerability,
+        };
+    }
+
     function dealIdentityKey(deal) {
         return DIRECTIONS.map(function (direction) {
             return deal[direction] || "";
@@ -371,13 +444,15 @@
                 continue;
             }
             seen[key] = true;
-            const board = boardNumberFromPrecedingTags(
+            const board = boardMetaFromPrecedingTags(
                 preceding,
                 deals.length + 1
             );
             deals.push({
                 boardNumber: board.boardNumber,
                 boardNumberKnown: board.boardNumberKnown,
+                dealer: board.dealer,
+                vulnerability: board.vulnerability,
                 deal: deal,
             });
         }
@@ -386,7 +461,13 @@
         }
 
         const deal = parseFirstDealFromText(source);
-        return [{ boardNumber: "1", boardNumberKnown: false, deal: deal }];
+        return [{
+            boardNumber: "1",
+            boardNumberKnown: false,
+            dealer: null,
+            vulnerability: null,
+            deal: deal,
+        }];
     }
 
     /**
