@@ -1519,6 +1519,10 @@ function rotateClockwise() {
     // Seat labels in #board-info refer to the imported orientation; after a
     // clockwise rotation they would name the wrong seats, so clear them.
     clearBoardInfo();
+    // Hash vul= is partnership metadata for the pre-rotation seats too.
+    if (typeof setShareVulnerability === "function") {
+        setShareVulnerability("None");
+    }
 
     var hands = [];
 

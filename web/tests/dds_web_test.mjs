@@ -8836,6 +8836,31 @@ test("rotateClockwise clears dealer and vulnerability labels", () => {
     assert.equal(document.element("board-info").textContent, "");
 });
 
+test("rotateClockwise clears shareVulnerability from a prior hash vul", () => {
+    // Opening with vul=N-S then rotating must not keep that partnership
+    // label on the diagram or in the rewritten share URL.
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document, {
+        scheduleDealSolve() {
+            return Promise.resolve();
+        },
+    });
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.setShareVulnerability("N-S");
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).get("vul"), "N-S");
+    assert.match(documentBoardInfo(ctx), /Vul:\s*N-S/);
+
+    ctx.rotateClockwise();
+
+    assert.equal(ctx.getShareVulnerability(), "None");
+    assert.equal(ctx.getEffectiveVulnerability(), "None");
+    assert.doesNotMatch(documentBoardInfo(ctx), /Vul:/);
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).has("vul"), false);
+});
+
 test("importDealFromText does not presume dealer/vul from untitled multi-deal indices", () => {
     const document = createMockDocument();
     const ctx = loadDdsWeb(document, {
