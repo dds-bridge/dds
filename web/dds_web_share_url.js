@@ -339,15 +339,46 @@
         return true;
     }
 
-    function fillDealFromPbn(dealPbn) {
-        let deal = null;
-        if (typeof global.parseFirstDealFromText === "function") {
-            try {
-                deal = global.parseFirstDealFromText('[Deal "' + dealPbn + '"]');
-            } catch (_err) {
-                deal = null;
+    function parseShareUrlDeal(dealPbn) {
+        if (typeof global.parseFirstDealFromText !== "function") {
+            return null;
+        }
+        try {
+            return global.parseFirstDealFromText('[Deal "' + dealPbn + '"]');
+        } catch (_err) {
+            return null;
+        }
+    }
+
+    // Build Card hands from a parsed deal without touching the diagram.
+    function candidateHandsFromDeal(deal) {
+        if (!deal || typeof global.Card !== "function") {
+            return null;
+        }
+        const directions = global.DIRECTIONS ||
+            ["north", "east", "south", "west"];
+        const suits = global.SUITS ||
+            ["spades", "hearts", "diamonds", "clubs"];
+        const pips = global.PIPS || "AKQJT98765432";
+        const hands = {};
+        for (const direction of directions) {
+            hands[direction] = [];
+            const parts = String(deal[direction] || "").split(".");
+            for (let i = 0; i < suits.length; i++) {
+                const holding = parts[i] || "";
+                for (const pip of holding) {
+                    const upper = pip.toUpperCase();
+                    if (pips.includes(upper)) {
+                        hands[direction].push(new global.Card(suits[i], upper));
+                    }
+                }
             }
         }
+        return hands;
+    }
+
+    function fillDealFromPbn(dealPbn) {
+        const deal = parseShareUrlDeal(dealPbn);
         if (!deal) {
             return "Couldn't use the deal in the link.";
         }
@@ -375,7 +406,7 @@
         return tricks[strainIndex * 4 + seatIndex];
     }
 
-    function displayTricksForContract(tricks, denomination, seat) {
+    function displayTricksForContract(tricks, denomination, seat, handsOverride) {
         const raw = tricksForContract(tricks, denomination, seat);
         if (raw == null) {
             return null;
@@ -387,9 +418,10 @@
             south: 2,
             west: 3,
         };
-        const hands = typeof global.collectHands === "function"
-            ? global.collectHands()
-            : null;
+        const hands = handsOverride ||
+            (typeof global.collectHands === "function"
+                ? global.collectHands()
+                : null);
         const partial = typeof global.dealIsPartial === "function" &&
             hands != null &&
             global.dealIsPartial(hands);
@@ -521,23 +553,23 @@
         return true;
     }
 
-    // Returns false when play/cards cannot be restored legally so loadFromUrl
-    // can reject the link before committing an inconsistent playState.
-    function resumeShareUrlPlay(play, cards, tricks) {
-        if (!/^[CDHSN][NESW]$/.test(play)) {
-            return false;
+    // Validate play/cards against candidate hands without mutating the page.
+    // Returns null when the payload is illegal or incomplete.
+    function evaluateShareUrlPlay(play, cards, tricks, hands) {
+        if (!/^[CDHSN][NESW]$/.test(play) || !hands ||
+                typeof global.createPlayState !== "function") {
+            return null;
         }
         const denomination = play.charAt(0);
         const seat = SEAT_FROM_LETTER[play.charAt(1)];
-        const target = displayTricksForContract(tricks, denomination, seat);
-        if (target == null || typeof global.startPlay !== "function") {
-            return false;
-        }
-        const hands = typeof global.collectHands === "function"
-            ? global.collectHands()
-            : null;
-        if (!hands || typeof global.createPlayState !== "function") {
-            return false;
+        const target = displayTricksForContract(
+            tricks,
+            denomination,
+            seat,
+            hands
+        );
+        if (target == null) {
+            return null;
         }
         const partial = typeof global.dealIsPartial === "function" &&
             global.dealIsPartial(hands);
@@ -545,7 +577,7 @@
         const leadSeat = partial ? seat : null;
         const parsedCards = parseShareUrlCards(cards);
         if (parsedCards == null) {
-            return false;
+            return null;
         }
         const preview = global.createPlayState({
             hands,
@@ -555,10 +587,30 @@
             leadSeat,
         });
         if (!shareUrlCardHistoryIsLegal(preview, parsedCards)) {
+            return null;
+        }
+        return {
+            denomination,
+            seat,
+            target,
+            leadSeat,
+            parsedCards,
+        };
+    }
+
+    // Apply a previously validated play payload. Returns false only if startPlay
+    // fails after the diagram has already been replaced.
+    function resumeShareUrlPlay(plan) {
+        if (!plan || typeof global.startPlay !== "function") {
             return false;
         }
-        restoreContractSelection(seat, denomination);
-        if (!global.startPlay(seat, denomination, target, leadSeat)) {
+        restoreContractSelection(plan.seat, plan.denomination);
+        if (!global.startPlay(
+            plan.seat,
+            plan.denomination,
+            plan.target,
+            plan.leadSeat
+        )) {
             return false;
         }
         // Undo leaves autoplay off so a forced card stays visible; restore the
@@ -566,10 +618,10 @@
         if (global.playState) {
             global.playState.autoPlay = false;
         }
-        if (parsedCards.length && global.playState &&
+        if (plan.parsedCards.length && global.playState &&
                 typeof global.appendPlay === "function" &&
                 typeof global.replayPlayState === "function") {
-            for (const { key, auto } of parsedCards) {
+            for (const { key, auto } of plan.parsedCards) {
                 const nextSeat = global.replayPlayState(global.playState).seat;
                 if (!nextSeat) {
                     return false;
@@ -621,20 +673,45 @@
             return reject("This link is damaged or incomplete.");
         }
 
-        const error = fillDealFromPbn(deal);
-        if (error) {
-            return reject(error);
+        // Parse and validate the full payload against candidate hands before
+        // touching the diagram, hand-record session, or live playState.
+        const parsedDeal = parseShareUrlDeal(deal);
+        if (!parsedDeal) {
+            return reject("Couldn't use the deal in the link.");
         }
-
-        // Validate after fill: duplicated / unequal hands.
-        if (
-            typeof global.collectHands === "function" &&
-            typeof global.inputIsValid === "function"
-        ) {
-            const message = global.inputIsValid(global.collectHands());
+        const candidateHands = candidateHandsFromDeal(parsedDeal);
+        if (!candidateHands) {
+            return reject("Couldn't use the deal in the link.");
+        }
+        if (typeof global.inputIsValid === "function") {
+            const message = global.inputIsValid(candidateHands);
             if (message) {
                 return reject("Couldn't use the deal in the link: " + message);
             }
+        }
+
+        const numTricks = dealTricksCount(candidateHands) || 13;
+        const dd = decodeDd(params.get("dd") || "", numTricks);
+        const play = params.get("play") || "";
+        let playPlan = null;
+        if (/^[CDHSN][NESW]$/.test(play)) {
+            if (!dd) {
+                return reject("This link is damaged or incomplete.");
+            }
+            playPlan = evaluateShareUrlPlay(
+                play,
+                params.get("cards") || "",
+                dd,
+                candidateHands
+            );
+            if (!playPlan) {
+                return reject("This link is damaged or incomplete.");
+            }
+        }
+
+        const error = fillDealFromPbn(deal);
+        if (error) {
+            return reject(error);
         }
 
         const vul = params.get("vul");
@@ -649,9 +726,7 @@
 
         const hands = typeof global.collectHands === "function"
             ? global.collectHands()
-            : null;
-        const numTricks = dealTricksCount(hands) || 13;
-        const dd = decodeDd(params.get("dd") || "", numTricks);
+            : candidateHands;
         if (!dd) {
             setStatusMessage("Loaded deal from link.");
             updateUrl();
@@ -669,11 +744,8 @@
         }
         setStatusMessage("Loaded deal and DD table from link.");
 
-        const play = params.get("play") || "";
-        if (/^[CDHSN][NESW]$/.test(play)) {
-            if (!resumeShareUrlPlay(play, params.get("cards") || "", dd)) {
-                return reject("This link is damaged or incomplete.");
-            }
+        if (playPlan && !resumeShareUrlPlay(playPlan)) {
+            return reject("This link is damaged or incomplete.");
         }
         deferredShareUrlHash = null;
         updateUrl();

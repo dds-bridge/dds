@@ -9468,6 +9468,38 @@ test("loadFromUrl rejects illegal card ownership in play history", () => {
     assert.equal(ctx.playState, null);
 });
 
+test("rejected illegal play link leaves the current position unchanged", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.lastDdTablePbn = PART_SCORE_PBN;
+    ctx.lastDdTableTricks = PART_SCORE_DD_TRICKS.slice();
+    assert.equal(ctx.startPlay("north", "D", 7), true);
+    ctx.appendPlay(ctx.playState, "east", "H2", false);
+    const beforePbn = ctx.handsToPbn(ctx.collectHands());
+    const beforeHistory = ctx.playState.history.map((p) => p.key).join("");
+
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dd", PART_SCORE_DD_HEX);
+    params.set("play", "DN");
+    params.set("cards", "SA");
+    params.set("sum", ctx.urlChecksum(params));
+    assert.equal(ctx.loadFromUrl("#" + params.toString()), "rejected");
+
+    assert.equal(ctx.handsToPbn(ctx.collectHands()), beforePbn);
+    assert.ok(ctx.playState, "existing playState must survive rejection");
+    assert.equal(
+        ctx.playState.history.map((p) => p.key).join(""),
+        beforeHistory
+    );
+    assert.equal(
+        ctx.document.element("result").innerHTML,
+        "This link is damaged or incomplete."
+    );
+});
+
 test("loadFromUrl rejects malformed and follow-suit-illegal card tokens", () => {
     const ctx = loadDdsWeb(createMockDocument());
     flushTimers(ctx);
