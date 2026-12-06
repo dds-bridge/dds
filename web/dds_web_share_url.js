@@ -382,6 +382,11 @@
         if (!deal) {
             return "Couldn't use the deal in the link.";
         }
+        // Drop any in-flight Open… import so its post-await apply cannot
+        // overwrite the linked deal after this commit.
+        if (typeof global.invalidateDealFileSelection === "function") {
+            global.invalidateDealFileSelection();
+        }
         if (typeof global.clearHandRecordSession === "function") {
             global.clearHandRecordSession();
         }

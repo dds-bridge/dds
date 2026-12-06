@@ -9468,6 +9468,35 @@ test("loadFromUrl rejects illegal card ownership in play history", () => {
     assert.equal(ctx.playState, null);
 });
 
+test("loadFromUrl supersedes an in-flight file import", async () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    let releaseSlow;
+    const slowText = new Promise((resolve) => {
+        releaseSlow = resolve;
+    });
+    const slowFile = { text: async () => slowText };
+    const input = { files: [slowFile] };
+    const pending = ctx.handleDealFileSelected(input);
+
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("sum", ctx.urlChecksum(params));
+    assert.equal(ctx.loadFromUrl("#" + params.toString()), "loaded");
+    assert.equal(ctx.handsToPbn(ctx.collectHands()), PART_SCORE_PBN);
+
+    releaseSlow(
+        '[Deal "N:AKQJ.AKQJ.T98.T9 5432.5432.32.432 T98.T9.AKQJ.AKQJ 76.876.7654.8765"]'
+    );
+    await pending;
+    assert.equal(
+        ctx.handsToPbn(ctx.collectHands()),
+        PART_SCORE_PBN,
+        "stale file import must not overwrite the share-URL deal"
+    );
+});
+
 test("loadFromUrl rejects present-but-invalid dd or play before applying", () => {
     const document = createMockDocument(PART_SCORE_PBN);
     const ctx = loadDdsWeb(document);

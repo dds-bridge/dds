@@ -78,6 +78,7 @@
             handRecordNext
             showHandRecordBoard
             clearHandRecordSession
+            invalidateDealFileSelection
             dealerVulnerabilityForBoard
             updateBoardInfo
             clearBoardInfo
@@ -1209,6 +1210,10 @@ function chooseDealFile() {
 }
 
 let dealFileSelectionGeneration = 0;
+
+function invalidateDealFileSelection() {
+    dealFileSelectionGeneration += 1;
+}
 
 function dealFileSelectionIsCurrent(input, file, selectionGeneration) {
     return selectionGeneration === dealFileSelectionGeneration
