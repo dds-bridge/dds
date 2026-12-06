@@ -269,10 +269,19 @@
         }, shareUrlDebounceMs);
     }
 
-    function setStatusMessage(message) {
+    function setStatusMessage(message, options) {
         const result = global.document && global.document.getElementById("result");
-        if (result) {
-            result.innerHTML = message;
+        if (!result) {
+            return;
+        }
+        result.innerHTML = message;
+        if (!result.classList) {
+            return;
+        }
+        if (options && options.error) {
+            result.classList.add("share-url-status-error");
+        } else {
+            result.classList.remove("share-url-status-error");
         }
     }
 
@@ -503,7 +512,7 @@
         }
 
         const reject = (message) => {
-            setStatusMessage(message);
+            setStatusMessage(message, { error: true });
             updateUrl();
             return "rejected";
         };

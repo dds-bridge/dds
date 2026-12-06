@@ -413,6 +413,9 @@
         lastDdTablePbn = null;
         lastDdTableTricks = null;
         result.innerHTML = "";
+        if (result.classList) {
+            result.classList.remove("share-url-status-error");
+        }
 
         for (var row = 1; row <= 4; row++) {
             for (var column = 1; column <= 5; column++) {

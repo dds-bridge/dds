@@ -9448,3 +9448,47 @@ test("explicit Vulnerable None is not replaced by board-cycle presumed vul", () 
     ctx.writeUrl();
     assert.equal(shareParamsFromHash(ctx.location.hash).has("vul"), false);
 });
+
+test("damaged share-link status is bold without relocating the message", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const css = readFileSync(join(here, "..", "dds_web.css"), "utf8");
+    const rule = css.match(/#result\.share-url-status-error\s*\{([^}]*)\}/s);
+    assert.ok(rule, "#result.share-url-status-error rule present");
+    assert.match(rule[1], /font-weight:\s*700/);
+    assert.doesNotMatch(rule[1], /text-align:\s*center/);
+    assert.doesNotMatch(rule[1], /justify-content:\s*center/);
+    assert.doesNotMatch(
+        css,
+        /\.grid-filler-se:has\(#result\.share-url-status-error\)/
+    );
+});
+
+test("loadFromUrl marks damaged-link status as bold error", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.loadFromUrl("#deal=N:AK..&sum=nope");
+    const result = document.element("result");
+    assert.equal(result.innerHTML, "This link is damaged or incomplete.");
+    assert.ok(
+        result.classList.contains("share-url-status-error"),
+        "damaged link uses share-url-status-error"
+    );
+});
+
+test("successful share load clears the bold error class", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.loadFromUrl("#deal=N:AK..&sum=nope");
+    assert.ok(document.element("result").classList.contains("share-url-status-error"));
+
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("sum", ctx.urlChecksum(params));
+    ctx.loadFromUrl("#" + params.toString());
+    assert.equal(
+        document.element("result").classList.contains("share-url-status-error"),
+        false
+    );
+});
