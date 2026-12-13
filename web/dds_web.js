@@ -85,6 +85,7 @@
             clearBoardInfo
             refreshShareBoardInfo
             getEffectiveVulnerability
+            getEffectiveDealer
             */
 
 // It's also useful to pass the code through
@@ -131,10 +132,13 @@ function fillFormWithTestData(nesw) {
     }
     clear_results();
     // Replacing hands drops the previous deal's share metadata; URL restore
-    // re-applies vul= after fill.
+    // re-applies vul=/dealer= after fill.
     clearBoardInfo();
     if (typeof setShareVulnerability === "function") {
         setShareVulnerability("None");
+    }
+    if (typeof setShareDealer === "function") {
+        setShareDealer(null);
     }
 
     var holdings = [];
@@ -1458,26 +1462,57 @@ function getEffectiveVulnerability() {
     return "None";
 }
 
+function getEffectiveDealer() {
+    // Explicit share/hash dealer wins over board metadata / cycle.
+    if (typeof getShareDealer === "function") {
+        const explicit = getShareDealer();
+        if (explicit) {
+            return explicit;
+        }
+    }
+    if (!boardInfoMeta) {
+        return null;
+    }
+    // Explicit PBN Dealer wins over board-cycle defaults.
+    if (
+        Object.prototype.hasOwnProperty.call(boardInfoMeta, "dealer") &&
+        boardInfoMeta.dealer != null
+    ) {
+        return normalizeDealerDisplay(boardInfoMeta.dealer);
+    }
+    if (boardInfoMeta.boardNumberKnown) {
+        const presumed = dealerVulnerabilityForBoard(boardInfoMeta.boardNumber);
+        if (presumed && presumed.dealer) {
+            return presumed.dealer;
+        }
+    }
+    return null;
+}
+
 function refreshShareBoardInfo() {
     const el = document.getElementById("board-info");
     if (!el) {
         return;
     }
     const lines = [];
-    // Dealer comes from resolveBoardInfo (explicit tag or board-cycle presumption).
-    // Vulnerability uses getEffectiveVulnerability so hash vul= can win.
+    // Dealer/vul use getEffective* so hash dealer=/vul= can win over board meta.
     const resolved = resolveBoardInfo(boardInfoMeta);
-    if (resolved && resolved.dealer) {
-        lines.push("Dealer: " + resolved.dealer);
+    const hashDealer = typeof getShareDealer === "function"
+        ? getShareDealer()
+        : null;
+    const dealer = getEffectiveDealer();
+    if (dealer) {
+        lines.push("Dealer: " + dealer);
     }
     const vul = getEffectiveVulnerability();
-    if (resolved) {
-        // Imported/board context: show Vul including None (matches PBN display).
+    if (resolved || hashDealer) {
+        // Imported/board context, or a share link that carried dealer=: show
+        // Vul including None (vul=None is omitted from the hash).
         if (vul) {
             lines.push("Vul: " + vul);
         }
     } else if (vul && vul !== "None") {
-        // Share-hash-only: keep the corner clean when vulnerability is None.
+        // Share-hash vul= alone: keep the corner clean when vulnerability is None.
         lines.push("Vul: " + vul);
     }
     if (!lines.length) {
@@ -1499,6 +1534,9 @@ function clearTestData() {
     if (typeof setShareVulnerability === "function") {
         setShareVulnerability("None");
     }
+    if (typeof setShareDealer === "function") {
+        setShareDealer(null);
+    }
 
     for (const element of hand_elements()) {
         element.value = "";
@@ -1519,9 +1557,12 @@ function rotateClockwise() {
     // Seat labels in #board-info refer to the imported orientation; after a
     // clockwise rotation they would name the wrong seats, so clear them.
     clearBoardInfo();
-    // Hash vul= is partnership metadata for the pre-rotation seats too.
+    // Hash vul=/dealer= are seat metadata for the pre-rotation orientation too.
     if (typeof setShareVulnerability === "function") {
         setShareVulnerability("None");
+    }
+    if (typeof setShareDealer === "function") {
+        setShareDealer(null);
     }
 
     var hands = [];

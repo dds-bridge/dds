@@ -9796,6 +9796,157 @@ test("writeUrl includes presumed board vulnerability when share vul is None", ()
     assert.equal(params.get("vul"), "N-S");
 });
 
+test("writeUrl includes presumed board dealer for an imported board", () => {
+    // Imported hand-record / PBN boards show Dealer from the board cycle;
+    // the share hash must carry dealer= so a copied link restores it.
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.updateBoardInfo({ boardNumber: "2", boardNumberKnown: true });
+    assert.match(documentBoardInfo(ctx), /Dealer:\s*East/);
+    ctx.writeUrl();
+    const params = shareParamsFromHash(ctx.location.hash);
+    assert.equal(params.get("dealer"), "E");
+});
+
+test("import with explicit Dealer writes dealer into the share URL", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    const text = [
+        `[Board "1"]`,
+        `[Dealer "S"]`,
+        `[Deal "${PART_SCORE_PBN}"]`,
+    ].join("\n");
+    assert.equal(ctx.importDealFromText(text), "");
+    assert.match(documentBoardInfo(ctx), /Dealer:\s*South/);
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).get("dealer"), "S");
+});
+
+test("loadFromUrl restores dealer from dealer= into board info", () => {
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dealer", "W");
+    params.set("sum", ctx.urlChecksum(params));
+    assert.equal(ctx.loadFromUrl("#" + params.toString()), "loaded");
+    assert.match(documentBoardInfo(ctx), /Dealer:\s*West/);
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).get("dealer"), "W");
+});
+
+test("loadFromUrl with dealer and vul keeps both in board info", () => {
+    // A shared imported-board link carries dealer= and vul=; reopening must
+    // show both labels, not dealer alone.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dealer", "E");
+    params.set("vul", "N-S");
+    params.set("sum", ctx.urlChecksum(params));
+    assert.equal(ctx.loadFromUrl("#" + params.toString()), "loaded");
+    assert.match(documentBoardInfo(ctx), /Dealer:\s*East/);
+    assert.match(documentBoardInfo(ctx), /Vul:\s*N-S/);
+    ctx.writeUrl();
+    const rewritten = shareParamsFromHash(ctx.location.hash);
+    assert.equal(rewritten.get("dealer"), "E");
+    assert.equal(rewritten.get("vul"), "N-S");
+});
+
+test("loadFromUrl with dealer alone still shows Vul None", () => {
+    // vul=None is omitted from the hash; a dealer= link must still restore the
+    // Vul line so imported board-1 style shares do not drop vulnerability.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    const params = new URLSearchParams();
+    params.set("deal", PART_SCORE_PBN);
+    params.set("dealer", "N");
+    params.set("sum", ctx.urlChecksum(params));
+    assert.equal(ctx.loadFromUrl("#" + params.toString()), "loaded");
+    assert.equal(documentBoardInfo(ctx), "Dealer: North\nVul: None");
+});
+
+test("imported board share URL round-trips dealer and vulnerability", () => {
+    // Board 2 → East / N-S. Copying the link and reloading must restore both.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    assert.equal(
+        ctx.importDealFromText(
+            [`[Board "2"]`, `[Deal "${PART_SCORE_PBN}"]`].join("\n")
+        ),
+        ""
+    );
+    assert.match(documentBoardInfo(ctx), /Dealer:\s*East/);
+    assert.match(documentBoardInfo(ctx), /Vul:\s*N-S/);
+    ctx.writeUrl();
+    const hash = ctx.location.hash;
+    assert.equal(shareParamsFromHash(hash).get("dealer"), "E");
+    assert.equal(shareParamsFromHash(hash).get("vul"), "N-S");
+
+    const reopen = loadDdsWeb(createMockDocument());
+    flushTimers(reopen);
+    assert.equal(reopen.loadFromUrl(hash), "loaded");
+    assert.match(documentBoardInfo(reopen), /Dealer:\s*East/);
+    assert.match(documentBoardInfo(reopen), /Vul:\s*N-S/);
+});
+
+test("imported None-vul board keeps Vul after share reload", () => {
+    // Board 1 → North / None. dealer= is written; vul= is omitted. Reload must
+    // still show Vul: None beside Dealer.
+    const document = createMockDocument();
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    assert.equal(
+        ctx.importDealFromText(
+            [`[Board "1"]`, `[Deal "${PART_SCORE_PBN}"]`].join("\n")
+        ),
+        ""
+    );
+    assert.equal(documentBoardInfo(ctx), "Dealer: North\nVul: None");
+    ctx.writeUrl();
+    const hash = ctx.location.hash;
+    assert.equal(shareParamsFromHash(hash).get("dealer"), "N");
+    assert.equal(shareParamsFromHash(hash).has("vul"), false);
+
+    const reopen = loadDdsWeb(createMockDocument());
+    flushTimers(reopen);
+    assert.equal(reopen.loadFromUrl(hash), "loaded");
+    assert.equal(documentBoardInfo(reopen), "Dealer: North\nVul: None");
+});
+
+test("rotateClockwise clears share dealer from a prior hash dealer", () => {
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document, {
+        scheduleDealSolve() {
+            return Promise.resolve();
+        },
+    });
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    ctx.setShareDealer("East");
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).get("dealer"), "E");
+
+    ctx.rotateClockwise();
+
+    assert.equal(ctx.getShareDealer(), null);
+    assert.equal(ctx.getEffectiveDealer(), null);
+    assert.doesNotMatch(documentBoardInfo(ctx), /Dealer:/);
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).has("dealer"), false);
+});
+
 test("parseAllDealsFromText honors Dealer and Vulnerable tags", () => {
     const ctx = loadDdsWeb(createMockDocument());
     const text = [

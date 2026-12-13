@@ -5,14 +5,15 @@
 //   https://opensource.org/licenses/MIT
 
 // Shareable URL hash for DDS Web (macroxue bridge-solver style).
-// The hash mirrors deal, vulnerability, DD table and play so a copied link
-// reopens the same position, e.g.
-//   #deal=N:....&vul=N-S&dd=<20 hex>&play=DN&cards=H2&sum=<checksum>
+// The hash mirrors deal, dealer, vulnerability, DD table and play so a copied
+// link reopens the same position, e.g.
+//   #deal=N:....&dealer=E&vul=N-S&dd=<20 hex>&play=DN&cards=H2&sum=<checksum>
 // Loaded after sample deals and before dds_web.js.
 
 /* eslint-env es6 */
 /* exported encodeDd decodeDd urlChecksum writeUrl updateUrl loadFromUrl
-            setShareVulnerability getShareVulnerability setShareUrlDebounceMs
+            setShareVulnerability getShareVulnerability
+            setShareDealer getShareDealer setShareUrlDebounceMs
             installShareUrlHandlers paintDdTableFromTricks */
 
 "use strict";
@@ -33,6 +34,26 @@
         Both: "Both",
         All: "Both",
     };
+    const SHARE_DEALER_LETTER = {
+        N: "N",
+        North: "N",
+        E: "E",
+        East: "E",
+        S: "S",
+        South: "S",
+        W: "W",
+        West: "W",
+    };
+    const SHARE_DEALER_DISPLAY = {
+        N: "North",
+        E: "East",
+        S: "South",
+        W: "West",
+        North: "North",
+        East: "East",
+        South: "South",
+        West: "West",
+    };
     const SEAT_FROM_LETTER = {
         N: "north",
         E: "east",
@@ -45,6 +66,7 @@
     let shareUrlDebounceMs = 200;
     let deferredShareUrlHash = null;
     let shareVulnerability = "None";
+    let shareDealer = null;
     const LINK_WAITING_NOTE = " The new link opens when this finishes.";
 
     function encodeDd(tricks) {
@@ -105,6 +127,33 @@
 
     function getShareVulnerability() {
         return shareVulnerability;
+    }
+
+    function normalizeShareDealer(raw) {
+        if (raw == null || raw === "") {
+            return null;
+        }
+        const key = String(raw).trim();
+        if (Object.prototype.hasOwnProperty.call(SHARE_DEALER_DISPLAY, key)) {
+            return SHARE_DEALER_DISPLAY[key];
+        }
+        const upper = key.toUpperCase();
+        if (Object.prototype.hasOwnProperty.call(SHARE_DEALER_DISPLAY, upper)) {
+            return SHARE_DEALER_DISPLAY[upper];
+        }
+        return null;
+    }
+
+    function setShareDealer(dealer) {
+        shareDealer = normalizeShareDealer(dealer);
+        if (typeof global.refreshShareBoardInfo === "function") {
+            global.refreshShareBoardInfo();
+        }
+        updateUrl();
+    }
+
+    function getShareDealer() {
+        return shareDealer;
     }
 
     function paintShareVulnerability() {
@@ -208,6 +257,18 @@
         const deal = currentDealPbn();
         if (deal) {
             params.set("deal", deal);
+            // Prefer explicit share/hash dealer; otherwise board-presumed
+            // dealer so imported hand-record / PBN boards round-trip.
+            const dealer = typeof global.getEffectiveDealer === "function"
+                ? global.getEffectiveDealer()
+                : shareDealer;
+            if (dealer) {
+                const letter = SHARE_DEALER_LETTER[dealer] ||
+                    SHARE_DEALER_LETTER[String(dealer).charAt(0).toUpperCase()];
+                if (letter) {
+                    params.set("dealer", letter);
+                }
+            }
             // Prefer explicit share/hash vul; otherwise the displayed
             // board-presumed value so imported boards round-trip.
             const vul = typeof global.getEffectiveVulnerability === "function"
@@ -734,6 +795,9 @@
         shareVulnerability = SHARE_VULNERABILITIES.includes(vul)
             ? vul
             : normalizeShareVulnerability(vul);
+        shareDealer = params.has("dealer")
+            ? normalizeShareDealer(params.get("dealer"))
+            : null;
         if (typeof global.refreshShareBoardInfo === "function") {
             global.refreshShareBoardInfo();
         } else {
@@ -827,6 +891,8 @@
     global.loadFromUrl = loadFromUrl;
     global.setShareVulnerability = setShareVulnerability;
     global.getShareVulnerability = getShareVulnerability;
+    global.setShareDealer = setShareDealer;
+    global.getShareDealer = getShareDealer;
     global.setShareUrlDebounceMs = setShareUrlDebounceMs;
     global.installShareUrlHandlers = installShareUrlHandlers;
     global.paintDdTableFromTricks = paintDdTableFromTricks;
