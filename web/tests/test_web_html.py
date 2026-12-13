@@ -383,6 +383,20 @@ class DdsWebHtmlCoiTest(unittest.TestCase):
         self.assertLess(play_at, samples_at)
         self.assertLess(samples_at, app_at)
 
+    def test_loads_share_url_script_before_dds_web_js(self) -> None:
+        # Shareable URL hash helpers load after sample deals and before UI.
+        text = HTML_PATH.read_text(encoding="utf-8")
+        self.assertRegex(
+            text,
+            r'<script\s+src="dds_web_share_url\.js"\s*>\s*</script>',
+        )
+        samples_at = text.index('src="dds_web_sample_deals.js"')
+        share_at = text.index('src="dds_web_share_url.js"')
+        app_at = text.index('src="dds_web.js"')
+        self.assertLess(samples_at, share_at)
+        self.assertLess(share_at, app_at)
+        self.assertIn('id="board-info"', text)
+
     def test_play_mode_controls_and_trick_status(self) -> None:
         text = HTML_PATH.read_text(encoding="utf-8")
         self.assertIn('id="play-bar"', text)

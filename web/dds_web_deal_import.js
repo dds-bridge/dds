@@ -399,6 +399,7 @@
      * Board / dealer / vulnerability from the PBN tags that precede a Deal.
      * boardNumberKnown is false when Board is absent: the fallback index is
      * only for multi-deal navigation, not for dealer/vul inference.
+     * Dealer/Vulnerable stay as raw PBN values; display normalizes them.
      */
     function boardMetaFromPrecedingTags(preceding, fallback) {
         const boardRaw = lastPbnTagValue(preceding, "Board");

@@ -418,6 +418,11 @@
   min-height: 1.2em;
 }
 
+/* Damaged/incomplete share links: same #result slot, bold for visibility. */
+#result.share-url-status-error {
+  font-weight: 700;
+}
+
 .contract-status-panel {
   align-items: baseline;
   display: flex;
