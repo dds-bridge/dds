@@ -1473,12 +1473,17 @@ function getEffectiveDealer() {
     if (!boardInfoMeta) {
         return null;
     }
-    // Explicit PBN Dealer wins over board-cycle defaults.
+    // Explicit PBN Dealer wins over board-cycle defaults when recognized.
+    // Unknown tags (e.g. "?") fall through so Board N still presuming works,
+    // matching resolveBoardInfo.
     if (
         Object.prototype.hasOwnProperty.call(boardInfoMeta, "dealer") &&
         boardInfoMeta.dealer != null
     ) {
-        return normalizeDealerDisplay(boardInfoMeta.dealer);
+        const normalized = normalizeDealerDisplay(boardInfoMeta.dealer);
+        if (normalized) {
+            return normalized;
+        }
     }
     if (boardInfoMeta.boardNumberKnown) {
         const presumed = dealerVulnerabilityForBoard(boardInfoMeta.boardNumber);

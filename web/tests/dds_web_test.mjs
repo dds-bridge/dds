@@ -9993,6 +9993,29 @@ test("explicit Vulnerable None is not replaced by board-cycle presumed vul", () 
     assert.equal(shareParamsFromHash(ctx.location.hash).has("vul"), false);
 });
 
+test("unknown PBN Dealer falls back to board-cycle presumed dealer", () => {
+    // [Dealer "?"] is present but not a seat; Board 2 must still presume East
+    // for display and the share URL (same as resolveBoardInfo).
+    const document = createMockDocument(PART_SCORE_PBN);
+    const ctx = loadDdsWeb(document);
+    flushTimers(ctx);
+    ctx.shareUrlLoaded = true;
+    assert.equal(
+        ctx.importDealFromText(
+            [
+                `[Board "2"]`,
+                `[Dealer "?"]`,
+                `[Deal "${PART_SCORE_PBN}"]`,
+            ].join("\n")
+        ),
+        ""
+    );
+    assert.equal(ctx.getEffectiveDealer(), "East");
+    assert.match(documentBoardInfo(ctx), /Dealer:\s*East/);
+    ctx.writeUrl();
+    assert.equal(shareParamsFromHash(ctx.location.hash).get("dealer"), "E");
+});
+
 test("loadFromUrl rejects illegal card ownership in play history", () => {
     const ctx = loadDdsWeb(createMockDocument());
     flushTimers(ctx);
