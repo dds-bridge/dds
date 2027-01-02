@@ -2,8 +2,8 @@
 	<PropertyGroup>
 		<LangVersion>latest</LangVersion>
 		<WarningLevel>4</WarningLevel>
-		<BaseOutputPath>..\..\Build\bin\$(platform)\</BaseOutputPath>
-		<BaseIntermediateOutputPath>..\..\Build\int\$(platform)\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+		<BaseOutputPath>..\..\Build\bin\$(MSBuildProjectName)\</BaseOutputPath>
+		<BaseIntermediateOutputPath>..\..\Build\int\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
 	</PropertyGroup>
 
 	<PropertyGroup Condition="'$(Configuration)'=='Debug'">

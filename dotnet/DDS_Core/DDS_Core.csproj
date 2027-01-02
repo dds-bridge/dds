@@ -7,7 +7,6 @@
 		<!-- Architecture-neutral: only the native library is RID-specific. -->
 		<Platforms>AnyCPU</Platforms>
 		<AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-		<BaseOutputPath>..\..\Build\bin\</BaseOutputPath>
 		<AllowUnsafeBlocks>True</AllowUnsafeBlocks>
 	</PropertyGroup>
 </Project>
